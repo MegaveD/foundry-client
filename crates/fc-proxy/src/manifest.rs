@@ -13,7 +13,7 @@ pub const MANIFEST_FILE: &str = "fc-asset-manifest.json";
 pub const MANIFEST_VERSION: u32 = 1;
 
 /// Один статический файл, который игрок может скачать заранее.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AssetEntry {
     /// Путь в URL без ведущего «/» и без %-кодирования, например
     /// `modules/dice-so-nice/sfx/roll.ogg`.
@@ -22,6 +22,16 @@ pub struct AssetEntry {
     pub size: u64,
     /// Время изменения в миллисекундах Unix-эпохи (как `mtime.getTime()` в Node).
     pub mtime_ms: u64,
+    /// Сжатая копия аудио (например `fc-media-opt/modules/.../song.mp3.ogg`),
+    /// если мастер сжал тяжёлые mp3/wav в ogg/opus. Оригиналы не трогаются.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opt_path: Option<String>,
+    /// Размер сжатой копии в байтах.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opt_size: Option<u64>,
+    /// Время изменения сжатой копии в мс Unix-эпохи.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opt_mtime_ms: Option<u64>,
 }
 
 impl AssetEntry {
@@ -29,6 +39,41 @@ impl AssetEntry {
     /// `W/"<размер hex>-<mtime мс hex>"`. Проверено: 1454 байт → `W/"5ae-…"`.
     pub fn etag(&self) -> String {
         foundry_etag(self.size, self.mtime_ms)
+    }
+
+    /// Есть ли у записи валидная сжатая копия.
+    pub fn is_optimized(&self) -> bool {
+        self.opt_path.as_deref().is_some_and(|p| !p.is_empty())
+            && self.opt_size.is_some()
+            && self.opt_mtime_ms.is_some()
+    }
+
+    /// Путь на хосте, откуда качать файл (сжатую копию, если есть, иначе оригинал).
+    pub fn fetch_path(&self) -> &str {
+        if self.is_optimized() {
+            self.opt_path.as_deref().unwrap_or(&self.path)
+        } else {
+            &self.path
+        }
+    }
+
+    /// Фактический размер скачивания (сжатой копии, если есть).
+    pub fn effective_size(&self) -> u64 {
+        if self.is_optimized() {
+            self.opt_size.unwrap_or(self.size)
+        } else {
+            self.size
+        }
+    }
+
+    /// ETag фактически скачиваемого файла (сжатой копии, если есть).
+    pub fn effective_etag(&self) -> String {
+        if let (Some(sz), Some(mt)) = (self.opt_size, self.opt_mtime_ms) {
+            if self.opt_path.as_deref().is_some_and(|p| !p.is_empty()) {
+                return foundry_etag(sz, mt);
+            }
+        }
+        self.etag()
     }
 }
 
@@ -48,7 +93,7 @@ pub struct AssetManifest {
 
 impl AssetManifest {
     pub fn total_bytes(&self) -> u64 {
-        self.entries.iter().map(|e| e.size).sum()
+        self.entries.iter().map(AssetEntry::effective_size).sum()
     }
 }
 
@@ -86,5 +131,27 @@ mod tests {
         assert!(!is_static_path("/game"));
         assert!(!is_static_path("/scripts/foundry.mjs"));
         assert!(!is_static_path("/fc-asset-manifest.json"));
+    }
+
+    #[test]
+    fn optimized_entry_fields_and_compat() {
+        let plain: AssetEntry = serde_json::from_str(r#"{"path":"a/b.mp3","size":1000,"mtime_ms":50}"#).unwrap();
+        assert!(!plain.is_optimized());
+        assert_eq!(plain.fetch_path(), "a/b.mp3");
+        assert_eq!(plain.effective_size(), 1000);
+        assert_eq!(plain.effective_etag(), foundry_etag(1000, 50));
+
+        let opt = AssetEntry {
+            path: "a/b.mp3".into(),
+            size: 1000,
+            mtime_ms: 50,
+            opt_path: Some("fc-media-opt/a/b.mp3.ogg".into()),
+            opt_size: Some(250),
+            opt_mtime_ms: Some(60),
+        };
+        assert!(opt.is_optimized());
+        assert_eq!(opt.fetch_path(), "fc-media-opt/a/b.mp3.ogg");
+        assert_eq!(opt.effective_size(), 250);
+        assert_eq!(opt.effective_etag(), foundry_etag(250, 60));
     }
 }

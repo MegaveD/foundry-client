@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use fc_master::foundry::FoundryProcess;
 use fc_proxy::ProxyHandle;
@@ -37,6 +37,11 @@ pub struct AppState {
     /// Идёт установка/обновление/импорт модулей.
     pub modules_busy: AtomicBool,
     pub manifest_busy: AtomicBool,
+    /// Идёт сжатие аудио (mp3/wav → ogg/opus).
+    pub media_busy: AtomicBool,
+    pub media_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// Идёт загрузка/установка обновления приложения.
+    pub update_busy: AtomicBool,
     /// Приложение уже закрывается (не спрашивать второй раз).
     pub exiting: AtomicBool,
 }
@@ -56,6 +61,9 @@ impl AppState {
             log: Mutex::new(VecDeque::new()),
             modules_busy: AtomicBool::new(false),
             manifest_busy: AtomicBool::new(false),
+            media_busy: AtomicBool::new(false),
+            media_cancel: Mutex::new(None),
+            update_busy: AtomicBool::new(false),
             exiting: AtomicBool::new(false),
         }
     }

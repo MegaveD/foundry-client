@@ -106,17 +106,18 @@ pub async fn run(
     std::fs::create_dir_all(cache_dir)
         .map_err(|e| anyhow::anyhow!("не удалось создать папку кеша {}: {e}", cache_dir.display()))?;
     let all: Vec<AssetEntry> = manifest.entries.into_iter().filter(|e| is_static_path(&e.path)).collect();
-    let (total_files, total_bytes) = (all.len() as u64, all.iter().map(|e| e.size).sum::<u64>());
+    let (total_files, total_bytes) = (all.len() as u64, all.iter().map(AssetEntry::effective_size).sum::<u64>());
 
     // Быстрый проход: какие файлы уже свежие. Чтение метаданных идёт в 64 потока,
     // иначе на тысячах файлов при concurrency=3 повторная проверка длится секунды.
     let checked: Vec<(AssetEntry, bool)> = futures_util::stream::iter(all)
         .map(|e| async move {
             let path = format!("/{}", e.path.trim_start_matches('/'));
+            let want = e.effective_etag();
             let fresh = store::entry(cache_dir, &path)
                 .load()
                 .await
-                .is_some_and(|m| m.etag.as_deref() == Some(e.etag().as_str()));
+                .is_some_and(|m| m.etag.as_deref() == Some(want.as_str()));
             (e, fresh)
         })
         .buffer_unordered(64)
@@ -127,7 +128,7 @@ pub async fn run(
     for (e, fresh) in checked {
         if fresh {
             skipped_files += 1;
-            skipped_bytes += e.size;
+            skipped_bytes += e.effective_size();
         } else {
             entries.push(e);
         }
@@ -162,7 +163,7 @@ pub async fn run(
                 Ok(Outcome::Skipped) => {
                     p.done_files += 1;
                     p.skipped_files += 1;
-                    p.done_bytes += e.size;
+                    p.done_bytes += e.effective_size();
                 }
                 Ok(Outcome::Cancelled) => p.done_bytes -= got,
                 Err(_) => {
@@ -199,8 +200,9 @@ async fn one(
     got: &mut u64,
 ) -> anyhow::Result<Outcome> {
     let path = format!("/{}", e.path.trim_start_matches('/'));
+    let fetch_path = format!("/{}", e.fetch_path().trim_start_matches('/'));
     let ent = store::entry(cache_dir, &path);
-    let want = e.etag();
+    let want = e.effective_etag();
     // Ждём, если файл сейчас качает прокси, и проверяем, не свежий ли он уже.
     let _guard = loop {
         if let Some(m) = ent.load().await {
@@ -222,15 +224,27 @@ async fn one(
         }
     }
 
-    let req = Request::get(format!("{}{}", up.origin, encode_path(&path)))
+    let req = Request::get(format!("{}{}", up.origin, encode_path(&fetch_path)))
         .header(header::HOST, up.host_header.as_str())
         .body(empty())?;
-    let resp = tokio::select! {
+    let mut resp = tokio::select! {
         _ = cancel.cancelled() => return Ok(Outcome::Cancelled),
         r = tokio::time::timeout(Duration::from_secs(30), client.request(req)) => {
             r.map_err(|_| anyhow::anyhow!("хост не отвечает"))??
         }
     };
+    // Если сжатая копия пропала на хосте — откатываемся на оригинальный файл.
+    if e.is_optimized() && (resp.status() == StatusCode::NOT_FOUND || resp.status() == StatusCode::GONE) {
+        let req = Request::get(format!("{}{}", up.origin, encode_path(&path)))
+            .header(header::HOST, up.host_header.as_str())
+            .body(empty())?;
+        resp = tokio::select! {
+            _ = cancel.cancelled() => return Ok(Outcome::Cancelled),
+            r = tokio::time::timeout(Duration::from_secs(30), client.request(req)) => {
+                r.map_err(|_| anyhow::anyhow!("хост не отвечает"))??
+            }
+        };
+    }
     if resp.status() != StatusCode::OK {
         anyhow::bail!("хост ответил {}", resp.status());
     }

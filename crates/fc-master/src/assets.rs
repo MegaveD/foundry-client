@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, bail, Context};
 use fc_proxy::manifest::{is_static_path, AssetEntry, AssetManifest, MANIFEST_FILE, MANIFEST_VERSION};
 
+use crate::media::{fresh_opt_meta, is_compressible_audio, opt_file_path, opt_url_path, OPT_DIR};
 use crate::modules::DISABLED_DIR;
 
 /// Время изменения в мс точно так же, как его считает Node (`mtime.getTime()`):
@@ -51,7 +52,7 @@ fn collect(root: &Path, is_data: bool, out: &mut HashMap<String, AssetEntry>) ->
         if name.starts_with('.') {
             return false;
         }
-        if is_data && e.depth() == 1 && name.eq_ignore_ascii_case(DISABLED_DIR) {
+        if is_data && e.depth() == 1 && (name.eq_ignore_ascii_case(DISABLED_DIR) || name.eq_ignore_ascii_case(OPT_DIR)) {
             return false;
         }
         true
@@ -92,7 +93,19 @@ fn collect(root: &Path, is_data: bool, out: &mut HashMap<String, AssetEntry>) ->
             continue;
         }
         let mtime_ms = meta.modified().map(mtime_ms).unwrap_or(0);
-        out.insert(path.clone(), AssetEntry { path, size: meta.len(), mtime_ms });
+        let (opt_path, opt_size, opt_mtime_ms) = if is_data && is_compressible_audio(&path) {
+            let opt_disk = opt_file_path(root, &path);
+            match fresh_opt_meta(&opt_disk, meta.len(), mtime_ms) {
+                Some((sz, mt)) => (Some(opt_url_path(&path)), Some(sz), Some(mt)),
+                None => (None, None, None),
+            }
+        } else {
+            (None, None, None)
+        };
+        out.insert(
+            path.clone(),
+            AssetEntry { path, size: meta.len(), mtime_ms, opt_path, opt_size, opt_mtime_ms },
+        );
     }
     Ok(())
 }

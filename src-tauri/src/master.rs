@@ -1,14 +1,16 @@
 //! Режим «Мастер»: пути, версия node, запуск Foundry, лог, манифест ассетов, ссылка для игроков.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use fc_master::foundry::{FoundryPaths, FoundryProcess, LaunchOptions, WorldInfo};
+use fc_master::media::{CompressOptions, CompressProgress, MediaStats, DEFAULT_MIN_SIZE_BYTES};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::config::{MasterSettings, DEFAULT_FOUNDRY_PORT};
-use crate::state::{blocking, emit_main, err_text, lock, AppState, BusyGuard};
+use crate::state::{blocking, emit_main, err_text, lock, AppState, BusyGuard, Throttle};
 
 fn opt_path(s: &str) -> Option<PathBuf> {
     let t = s.trim();
@@ -257,6 +259,112 @@ pub async fn rebuild_manifest(app: AppHandle, state: State<'_, AppState>) -> Res
         Some(e) => Err(e),
         None => Ok(info),
     }
+}
+
+// ---------- Оптимизация аудио (mp3/wav → ogg/opus) ----------
+
+#[tauri::command]
+pub async fn check_ffmpeg(ffmpeg_path: String) -> Result<String, String> {
+    let path = opt_path(&ffmpeg_path);
+    blocking(move || fc_master::media::ffmpeg_version(path.as_deref()).map_err(err_text)).await
+}
+
+#[tauri::command]
+pub async fn media_stats(data_path: String) -> Result<MediaStats, String> {
+    let dp = opt_path(&data_path).ok_or("Укажите папку данных Foundry")?;
+    blocking(move || fc_master::media::media_stats(&dp, DEFAULT_MIN_SIZE_BYTES).map_err(err_text)).await
+}
+
+#[derive(Serialize, Clone)]
+pub struct MediaDone {
+    pub ok: bool,
+    pub progress: Option<CompressProgress>,
+    pub error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn start_media_compress(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: MasterSettings,
+) -> Result<(), String> {
+    let data = opt_path(&settings.data_path).ok_or("Укажите папку данных Foundry")?;
+    let install = opt_path(&settings.install_dir);
+    let ffmpeg = opt_path(&settings.ffmpeg_path);
+    let bitrate = settings.audio_bitrate_kbps;
+    let share_manifest = settings.share_manifest;
+
+    // Проверяем ffmpeg до запуска фоновой задачи, чтобы сразу вернуть понятную ошибку.
+    let ff_check = ffmpeg.clone();
+    blocking(move || fc_master::media::ffmpeg_version(ff_check.as_deref()).map_err(err_text)).await?;
+
+    state.update_config(|cfg| {
+        cfg.master = settings;
+        Ok(())
+    })?;
+
+    if state.media_busy.swap(true, Ordering::SeqCst) {
+        return Err("Сжатие аудио уже выполняется".into());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    *lock(&state.media_cancel) = Some(cancel.clone());
+
+    tauri::async_runtime::spawn(async move {
+        let opts = CompressOptions { ffmpeg_path: ffmpeg, bitrate_kbps: bitrate, ..CompressOptions::default() };
+        let app_prog = app.clone();
+        let data_for_job = data.clone();
+        let cancel_for_job = cancel.clone();
+        let res = blocking(move || {
+            let throttle = Throttle::new(200);
+            fc_master::media::compress_audio(&data_for_job, opts, cancel_for_job, move |p| {
+                if throttle.ready(p.finished) {
+                    emit_main(&app_prog, "media-progress", p.clone());
+                }
+            })
+            .map_err(err_text)
+        })
+        .await;
+
+        let st = app.state::<AppState>();
+        *lock(&st.media_cancel) = None;
+        st.media_busy.store(false, Ordering::SeqCst);
+
+        match res {
+            Ok(p) => {
+                if share_manifest && (p.compressed_files > 0 || p.skipped_files > 0) {
+                    spawn_manifest(app.clone(), data, install.as_deref().and_then(public_dir));
+                }
+                emit_main(&app, "media-done", MediaDone { ok: true, progress: Some(p), error: None });
+            }
+            Err(e) => {
+                emit_main(&app, "media-done", MediaDone { ok: false, progress: None, error: Some(e) });
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cancel_media_compress(state: State<'_, AppState>) {
+    if let Some(c) = lock(&state.media_cancel).as_ref() {
+        c.store(true, Ordering::SeqCst);
+    }
+}
+
+#[tauri::command]
+pub async fn clear_media_optimized(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    if state.media_busy.load(Ordering::SeqCst) {
+        return Err("Дождитесь окончания или отмените текущее сжатие аудио".into());
+    }
+    let m = state.config().master;
+    let data = opt_path(&m.data_path).ok_or("Укажите папку данных Foundry")?;
+    let install = opt_path(&m.install_dir);
+    let data2 = data.clone();
+    let removed = blocking(move || fc_master::media::clear_optimized(&data2).map_err(err_text)).await?;
+    if removed && m.share_manifest {
+        spawn_manifest(app, data, install.as_deref().and_then(public_dir));
+    }
+    Ok(removed)
 }
 
 // ---------- Ссылка для игроков ----------

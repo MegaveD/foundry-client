@@ -35,6 +35,12 @@ pub struct MasterSettings {
     pub world: String,
     /// Раздавать игрокам манифест ассетов для предзагрузки.
     pub share_manifest: bool,
+    /// Ручная ссылка для игроков (Tuna, белый IP и т. п.); пусто — не задана.
+    pub public_invite_url: String,
+    /// Путь к ffmpeg.exe для сжатия аудио; пусто — искать в PATH.
+    pub ffmpeg_path: String,
+    /// Битрейт Opus при сжатии аудио (кбит/с).
+    pub audio_bitrate_kbps: u32,
 }
 
 impl Default for MasterSettings {
@@ -46,6 +52,9 @@ impl Default for MasterSettings {
             port: DEFAULT_FOUNDRY_PORT,
             world: String::new(),
             share_manifest: true,
+            public_invite_url: String::new(),
+            ffmpeg_path: String::new(),
+            audio_bitrate_kbps: fc_master::media::DEFAULT_BITRATE_KBPS,
         }
     }
 }
@@ -59,11 +68,19 @@ pub struct AppConfig {
     pub master: MasterSettings,
     /// Лимит скорости предзагрузки, Мбит/с (0 — без лимита).
     pub prefetch_limit_mbps: f64,
+    /// GitHub-репозиторий для автообновления (`владелец/репо`); пусто — по умолчанию.
+    pub update_repo: String,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
-        Self { servers: Vec::new(), selected_server: None, master: MasterSettings::default(), prefetch_limit_mbps: 0.0 }
+        Self {
+            servers: Vec::new(),
+            selected_server: None,
+            master: MasterSettings::default(),
+            prefetch_limit_mbps: 0.0,
+            update_repo: String::new(),
+        }
     }
 }
 
@@ -105,6 +122,13 @@ impl AppConfig {
         if self.master.port == 0 {
             self.master.port = DEFAULT_FOUNDRY_PORT;
         }
+        self.master.public_invite_url = self.master.public_invite_url.trim().to_string();
+        if self.master.audio_bitrate_kbps == 0 {
+            self.master.audio_bitrate_kbps = fc_master::media::DEFAULT_BITRATE_KBPS;
+        } else {
+            self.master.audio_bitrate_kbps = self.master.audio_bitrate_kbps.clamp(32, 192);
+        }
+        self.update_repo = self.update_repo.trim().to_string();
         if !self.prefetch_limit_mbps.is_finite() || self.prefetch_limit_mbps < 0.0 {
             self.prefetch_limit_mbps = 0.0;
         }
@@ -347,12 +371,15 @@ mod tests {
         let cfg = AppConfig::load(&path);
         assert_eq!(cfg.master.port, 30000);
         assert!(cfg.master.share_manifest);
+        assert_eq!(cfg.master.public_invite_url, "");
         assert_eq!(cfg.prefetch_limit_mbps, 0.0);
 
         let mut cfg = AppConfig::default();
         cfg.servers.push(ServerEntry { id: "a".into(), name: "Стол".into(), invite_url: "1.2.3.4".into(), proxy_port: 0 });
         cfg.servers.push(ServerEntry { id: "b".into(), name: "Второй".into(), invite_url: "1.2.3.5".into(), proxy_port: 0 });
+        cfg.master.public_invite_url = "  https://demo.a.tuna.free/join \n".into();
         cfg.normalize();
+        assert_eq!(cfg.master.public_invite_url, "https://demo.a.tuna.free/join");
         assert_eq!(cfg.servers[0].proxy_port, FIRST_PROXY_PORT);
         assert_eq!(cfg.servers[1].proxy_port, FIRST_PROXY_PORT + 1);
         assert_eq!(cfg.next_proxy_port(), FIRST_PROXY_PORT + 2);
@@ -368,6 +395,7 @@ mod tests {
         assert_eq!(partial.master.data_path, "X");
         assert_eq!(partial.master.port, 30000);
         assert!(partial.master.share_manifest);
+        assert_eq!(partial.master.public_invite_url, "");
         assert_eq!(partial.selected_server, None);
 
         // Испорченный файл — по умолчанию и копия .bak.

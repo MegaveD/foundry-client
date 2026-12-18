@@ -93,17 +93,31 @@ impl Fake {
         *self.st.counts.lock().unwrap().get(path).unwrap_or(&0)
     }
 
+    /// Время изменения файла (мс), заданное при `put`.
+    pub fn mtime(&self, path: &str) -> u64 {
+        self.st.files.lock().unwrap().get(path).map(|f| f.mtime_ms).unwrap_or(0)
+    }
+
     /// Манифест из текущих файлов + лишние записи для несуществующих путей.
     pub fn set_manifest(&self, paths: &[&str]) {
         let files = self.st.files.lock().unwrap();
         let entries = paths
             .iter()
             .map(|p| match files.get(*p) {
-                Some(f) => AssetEntry { path: p.trim_start_matches('/').into(), size: f.data.len() as u64, mtime_ms: f.mtime_ms },
-                None => AssetEntry { path: p.trim_start_matches('/').into(), size: 10, mtime_ms: 1 },
+                Some(f) => AssetEntry {
+                    path: p.trim_start_matches('/').into(),
+                    size: f.data.len() as u64,
+                    mtime_ms: f.mtime_ms,
+                    ..Default::default()
+                },
+                None => AssetEntry { path: p.trim_start_matches('/').into(), size: 10, mtime_ms: 1, ..Default::default() },
             })
             .collect();
-        let m = AssetManifest { version: 1, generated_ms: 0, entries };
+        self.set_raw_manifest(AssetManifest { version: 1, generated_ms: 0, entries });
+    }
+
+    /// Задать произвольный манифест целиком.
+    pub fn set_raw_manifest(&self, m: AssetManifest) {
         *self.st.manifest.lock().unwrap() = Some(serde_json::to_string(&m).unwrap());
     }
 
@@ -208,7 +222,14 @@ async fn handle(st: Arc<State>, mut req: Request<Incoming>) -> Response<Body> {
     h.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
     h.insert(header::LAST_MODIFIED, HeaderValue::from_str(&lm).unwrap());
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-test"));
+    let ct = if path.ends_with(".ogg") {
+        "audio/ogg"
+    } else if path.ends_with(".mp3") {
+        "audio/mpeg"
+    } else {
+        "application/x-test"
+    };
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
 
     if req.headers().get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
         let mut r = resp(StatusCode::NOT_MODIFIED, full(""));

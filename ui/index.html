@@ -14,7 +14,12 @@
       <button class="tab" data-tab="master" role="tab">Мастер</button>
       <button class="tab" data-tab="modules" role="tab">Модули</button>
     </nav>
-    <div id="foundry-badge" class="badge hidden">Сервер Foundry запущен</div>
+    <div class="topbar-right">
+      <div id="foundry-badge" class="badge hidden">Сервер Foundry запущен</div>
+      <span id="app-ver" class="muted small-text"></span>
+      <button id="btn-upd-check" class="btn small" title="Проверить обновления на GitHub">Обновления</button>
+      <button id="btn-upd-install" class="btn small primary hidden"></button>
+    </div>
   </header>
 
   <main>
@@ -150,8 +155,15 @@
 
         <div class="card">
           <h3>Ссылка для игроков</h3>
+          <label class="field">Своя ссылка <span class="muted">(Tuna, белый IP)</span>
+            <div class="pick">
+              <input id="m-public-url" type="text" placeholder="например https://имя.a.tuna.free/join или 1.2.3.4:30000">
+              <button id="btn-public-copy" class="btn small" type="button" disabled>Копировать</button>
+            </div>
+          </label>
+          <p id="m-public-check" class="small-text muted hidden"></p>
           <ul id="addr-list" class="addr-list"></ul>
-          <p class="muted small-text">Адрес 26.x.x.x — Radmin VPN. Для белого IP дайте игрокам ваш внешний адрес с тем же портом (порт должен быть открыт на роутере). Внешний IP приложение не определяет.</p>
+          <p class="muted small-text">Адрес 26.x.x.x — Radmin VPN. Для Tuna или белого IP вставьте ссылку выше — она сохранится и проверится автоматически (для белого IP порт должен быть открыт на роутере).</p>
           <button id="btn-addr-refresh" class="btn small">Обновить адреса</button>
         </div>
 
@@ -163,6 +175,46 @@
             <span id="manifest-result" class="status"></span>
           </div>
         </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Оптимизация аудио <span class="muted small-text">(mp3/wav → ogg/opus)</span></h3>
+          <span id="media-stats" class="muted small-text">—</span>
+        </div>
+        <p class="muted small-text">Сжимает тяжёлые mp3 и wav (от 200 КБ) в компактный ogg/opus в 3–4 раза меньше. Оригиналы не изменяются: игроки с Foundry Client автоматически получают сжатые файлы в «Скачать заранее» и через прокси, а обычные браузеры — оригиналы.</p>
+        <div class="media-grid">
+          <label class="field">ffmpeg.exe <span class="muted">(необязательно; пусто — из PATH)</span>
+            <div class="pick">
+              <input id="m-ffmpeg" type="text" placeholder="пусто — ffmpeg из PATH">
+              <button class="btn small" type="button" data-browse="m-ffmpeg">Обзор…</button>
+              <button id="btn-ffmpeg-check" class="btn small" type="button">Проверить</button>
+            </div>
+          </label>
+          <label class="field">Качество Opus
+            <select id="m-bitrate">
+              <option value="64">64 кбит/с — минимальный размер</option>
+              <option value="96" selected>96 кбит/с — оптимально</option>
+              <option value="128">128 кбит/с — высокое качество</option>
+            </select>
+          </label>
+        </div>
+        <p id="ffmpeg-status" class="small-text muted hidden"></p>
+        <div class="row">
+          <button id="btn-media-compress" class="btn primary" type="button">Сжать аудио</button>
+          <button id="btn-media-cancel" class="btn hidden" type="button">Отмена</button>
+          <button id="btn-media-clear" class="btn small danger" type="button">Удалить сжатые копии</button>
+        </div>
+        <div id="media-progress-box" class="hidden">
+          <div class="progress"><div id="media-bar" class="bar"></div></div>
+          <div class="pf-info">
+            <span id="media-files"></span>
+            <span id="media-saved"></span>
+            <span id="media-errors" class="warn"></span>
+          </div>
+          <div id="media-current" class="mono ellipsis muted"></div>
+        </div>
+        <p id="media-result" class="hidden"></p>
       </div>
 
       <div class="card">

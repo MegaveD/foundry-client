@@ -329,3 +329,67 @@ async fn clear_cache_works() {
     assert!(cache.exists());
     assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn optimized_opus_served_and_fallback_on_404() {
+    use fc_proxy::manifest::{AssetEntry, AssetManifest};
+
+    let up = Fake::start().await;
+    let orig = data(20_000, 31);
+    let opus = data(4_000, 32);
+    up.put("/music/boss.mp3", orig.clone());
+    up.put("/fc-media-opt/music/boss.mp3.ogg", opus.clone());
+    up.put("/music/fallback.mp3", orig.clone());
+
+    up.set_raw_manifest(AssetManifest {
+        version: 1,
+        generated_ms: 0,
+        entries: vec![
+            AssetEntry {
+                path: "music/boss.mp3".into(),
+                size: orig.len() as u64,
+                mtime_ms: up.mtime("/music/boss.mp3"),
+                opt_path: Some("fc-media-opt/music/boss.mp3.ogg".into()),
+                opt_size: Some(opus.len() as u64),
+                opt_mtime_ms: Some(up.mtime("/fc-media-opt/music/boss.mp3.ogg")),
+            },
+            AssetEntry {
+                path: "music/fallback.mp3".into(),
+                size: orig.len() as u64,
+                mtime_ms: up.mtime("/music/fallback.mp3"),
+                opt_path: Some("fc-media-opt/music/missing.mp3.ogg".into()),
+                opt_size: Some(100),
+                opt_mtime_ms: Some(1000),
+            },
+        ],
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let p = start_proxy(cfg(&up.origin, dir.path(), 30)).await.unwrap();
+
+    // 1. Запрос .mp3 прозрачно получает сжатый .ogg и кеширует его под .mp3.
+    let r1 = get(&format!("{}/music/boss.mp3", p.local_origin())).await;
+    assert_eq!(r1.status, 200);
+    assert_eq!(r1.tag(), "MISS");
+    assert_eq!(r1.header("content-type"), "audio/ogg");
+    assert_eq!(r1.body.as_ref(), opus.as_slice());
+    assert_eq!(up.count("/music/boss.mp3"), 0);
+    assert_eq!(up.count("/fc-media-opt/music/boss.mp3.ogg"), 1);
+
+    // Повторный запрос — HIT из кеша с audio/ogg.
+    let r2 = get(&format!("{}/music/boss.mp3", p.local_origin())).await;
+    assert_eq!(r2.status, 200);
+    assert_eq!(r2.tag(), "HIT");
+    assert_eq!(r2.header("content-type"), "audio/ogg");
+    assert_eq!(r2.body.as_ref(), opus.as_slice());
+    assert_eq!(up.count("/fc-media-opt/music/boss.mp3.ogg"), 1);
+
+    // 2. Если сжатая копия пропала (404), прокси откатывается на оригинал .mp3.
+    let r3 = get(&format!("{}/music/fallback.mp3", p.local_origin())).await;
+    assert_eq!(r3.status, 200);
+    assert_eq!(r3.header("content-type"), "audio/mpeg");
+    assert_eq!(r3.body.as_ref(), orig.as_slice());
+    assert_eq!(up.count("/music/fallback.mp3"), 1);
+
+    p.shutdown().await;
+}

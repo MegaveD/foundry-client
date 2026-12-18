@@ -56,8 +56,9 @@ p { margin: 8px 0; }
 }
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.topbar-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
 .badge {
-  margin-left: auto; padding: 4px 10px; border-radius: 99px;
+  padding: 4px 10px; border-radius: 99px;
   background: rgba(95, 179, 122, .15); color: var(--ok); font-size: 13px;
 }
 
@@ -81,7 +82,10 @@ main { flex: 1; overflow: auto; padding: 16px 18px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .grid2 > .card { margin-bottom: 0; }
 .grid2 + .card { margin-top: 14px; }
-@media (max-width: 980px) { .grid2 { grid-template-columns: 1fr; } }
+.media-grid { display: grid; grid-template-columns: 1fr 250px; gap: 12px; align-items: end; }
+.media-grid .field { margin: 4px 0; }
+.media-grid select { width: 100%; margin-top: 4px; }
+@media (max-width: 980px) { .grid2, .media-grid { grid-template-columns: 1fr; } }
 
 /* ---------- Кнопки и поля ---------- */
 .btn {

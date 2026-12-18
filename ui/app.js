@@ -78,6 +78,8 @@ const S = {
   modules: [],
   updates: {},
   modulesBusy: false,
+  mediaBusy: false,
+  appUpdate: null,
   editingId: null,
 };
 
@@ -94,7 +96,7 @@ document.querySelectorAll('.tab').forEach((b) =>
     document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === b));
     document.querySelectorAll('.tabpage').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + b.dataset.tab));
     if (b.dataset.tab === 'modules' && !S.modulesLoaded) loadModules();
-    if (b.dataset.tab === 'master') loadAddresses();
+    if (b.dataset.tab === 'master') { loadAddresses(); loadMediaStats(); }
   })
 );
 
@@ -372,6 +374,9 @@ function masterForm() {
     port: Math.min(65535, Math.max(1, parseInt($('m-port').value, 10) || 30000)),
     world: $('m-world').value,
     share_manifest: $('m-share').checked,
+    public_invite_url: $('m-public-url').value.trim(),
+    ffmpeg_path: $('m-ffmpeg').value.trim(),
+    audio_bitrate_kbps: Math.min(192, Math.max(32, parseInt($('m-bitrate').value, 10) || 96)),
   };
 }
 
@@ -381,6 +386,10 @@ function fillMaster(m) {
   $('m-node').value = m.node_path || '';
   $('m-port').value = m.port || 30000;
   $('m-share').checked = m.share_manifest !== false;
+  $('m-public-url').value = m.public_invite_url || '';
+  $('m-ffmpeg').value = m.ffmpeg_path || '';
+  $('m-bitrate').value = String(m.audio_bitrate_kbps || 96);
+  checkPublicUrl();
   setWorldOptions([], m.world);
 }
 
@@ -403,25 +412,31 @@ function saveMasterSoon() {
   }, 400);
 }
 
-['m-install', 'm-data', 'm-node', 'm-port'].forEach((id) => $(id).addEventListener('input', saveMasterSoon));
-['m-world', 'm-share'].forEach((id) => $(id).addEventListener('change', saveMasterSoon));
-$('m-data').addEventListener('change', () => loadWorlds(true));
+['m-install', 'm-data', 'm-node', 'm-port', 'm-ffmpeg'].forEach((id) => $(id).addEventListener('input', saveMasterSoon));
+$('m-public-url').addEventListener('input', () => { checkPublicUrl(); saveMasterSoon(); });
+['m-world', 'm-share', 'm-bitrate'].forEach((id) => $(id).addEventListener('change', saveMasterSoon));
+$('m-data').addEventListener('change', () => { loadWorlds(true); loadMediaStats(); });
 $('m-node').addEventListener('change', checkNode);
+$('m-ffmpeg').addEventListener('change', checkFfmpeg);
 
 document.querySelectorAll('[data-browse]').forEach((b) =>
   b.addEventListener('click', async () => {
     const target = $(b.dataset.browse);
     const isNode = b.dataset.browse === 'm-node';
+    const isFfmpeg = b.dataset.browse === 'm-ffmpeg';
     const picked = await dialog.open(
       isNode
         ? { title: 'Выберите node.exe', multiple: false, directory: false, filters: [{ name: 'node.exe', extensions: ['exe'] }] }
-        : { title: b.dataset.browse === 'm-install' ? 'Папка установки Foundry' : 'Папка данных Foundry', multiple: false, directory: true, defaultPath: target.value || undefined }
+        : isFfmpeg
+          ? { title: 'Выберите ffmpeg.exe', multiple: false, directory: false, filters: [{ name: 'ffmpeg.exe', extensions: ['exe'] }] }
+          : { title: b.dataset.browse === 'm-install' ? 'Папка установки Foundry' : 'Папка данных Foundry', multiple: false, directory: true, defaultPath: target.value || undefined }
     );
     if (!picked) return;
     target.value = typeof picked === 'string' ? picked : picked.path || String(picked);
     saveMasterSoon();
-    if (b.dataset.browse === 'm-data') loadWorlds(true);
+    if (b.dataset.browse === 'm-data') { loadWorlds(true); loadMediaStats(); }
     if (isNode) checkNode();
+    if (isFfmpeg) checkFfmpeg();
   })
 );
 
@@ -562,7 +577,215 @@ $('btn-manifest').addEventListener('click', async () => {
 });
 listen('manifest-done', (e) => showManifest(e.payload));
 
+// --- Оптимизация аудио (mp3/wav → ogg/opus) ---
+
+async function checkFfmpeg() {
+  const out = $('ffmpeg-status');
+  out.className = 'small-text muted';
+  out.textContent = 'Проверка FFmpeg…';
+  show(out, true);
+  try {
+    const ver = await invoke('check_ffmpeg', { ffmpegPath: $('m-ffmpeg').value.trim() });
+    out.className = 'small-text ok';
+    out.textContent = ver;
+  } catch (e) {
+    out.className = 'small-text warn';
+    out.textContent = String(e);
+  }
+}
+$('btn-ffmpeg-check').addEventListener('click', checkFfmpeg);
+
+async function loadMediaStats() {
+  const dp = $('m-data').value.trim();
+  const elStats = $('media-stats');
+  if (!dp) { elStats.textContent = 'укажите папку данных'; return; }
+  try {
+    const st = await invoke('media_stats', { dataPath: dp });
+    if (!st.source_files) {
+      elStats.textContent = 'mp3/wav не найдено';
+    } else {
+      const saved = Math.max(0, st.optimized_orig_bytes - st.optimized_bytes);
+      elStats.textContent =
+        `mp3/wav: ${num(st.compressible_files)} (${size(st.compressible_bytes)}) · сжато: ${num(st.optimized_files)}`
+        + (saved > 0 ? ` · экономия ${size(saved)}` : '');
+    }
+  } catch {
+    elStats.textContent = '—';
+  }
+}
+
+function setMediaBusy(busy) {
+  S.mediaBusy = busy;
+  $('btn-media-compress').disabled = busy;
+  $('btn-media-clear').disabled = busy;
+  $('m-ffmpeg').disabled = busy;
+  $('m-bitrate').disabled = busy;
+  show($('btn-media-cancel'), busy);
+}
+
+function renderMediaProgress(p) {
+  show($('media-progress-box'), true);
+  const pct = p.total_files ? Math.min(100, (p.done_files / p.total_files) * 100) : 0;
+  $('media-bar').style.width = pct.toFixed(1) + '%';
+  $('media-files').textContent = `Файлы: ${num(p.done_files)} из ${num(p.total_files)}`
+    + (p.skipped_files ? ` (пропущено: ${num(p.skipped_files)})` : '');
+  const saved = Math.max(0, (p.orig_bytes || 0) - (p.opt_bytes || 0));
+  $('media-saved').textContent = p.orig_bytes
+    ? `${size(p.orig_bytes)} → ${size(p.opt_bytes)} (экономия ${size(saved)})`
+    : '';
+  $('media-errors').textContent = p.errors ? `Ошибок: ${num(p.errors)}` : '';
+  $('media-current').textContent = p.current || '';
+}
+
+$('btn-media-compress').addEventListener('click', async () => {
+  show($('media-result'), false);
+  clearTimeout(saveTimer);
+  try {
+    setMediaBusy(true);
+    renderMediaProgress({ total_files: 0, done_files: 0, orig_bytes: 0, opt_bytes: 0, current: 'Поиск аудиофайлов…' });
+    await invoke('start_media_compress', { settings: masterForm() });
+  } catch (e) {
+    setMediaBusy(false);
+    show($('media-progress-box'), false);
+    const r = $('media-result');
+    r.className = 'error';
+    r.textContent = String(e);
+    show(r, true);
+  }
+});
+
+$('btn-media-cancel').addEventListener('click', () => {
+  invoke('cancel_media_compress');
+});
+
+$('btn-media-clear').addEventListener('click', async () => {
+  if (!(await ask('Переместить папку со сжатыми копиями (fc-media-opt) в Корзину? Оригиналы останутся на месте.', 'Удалить'))) return;
+  try {
+    clearTimeout(saveTimer);
+    await invoke('save_master_settings', { settings: masterForm() });
+    const removed = await call('clear_media_optimized');
+    toast(removed ? 'Сжатые копии перемещены в Корзину' : 'Сжатых копий не было');
+    loadMediaStats();
+  } catch { /* показано */ }
+});
+
+listen('media-progress', (e) => renderMediaProgress(e.payload));
+listen('media-done', (e) => {
+  setMediaBusy(false);
+  const d = e.payload;
+  const r = $('media-result');
+  if (d.ok && d.progress) {
+    const p = d.progress;
+    renderMediaProgress(p);
+    $('media-current').textContent = '';
+    const saved = Math.max(0, p.orig_bytes - p.opt_bytes);
+    r.className = p.cancelled || p.errors ? 'warn' : 'ok';
+    r.textContent = p.cancelled
+      ? `Отменено. Успело сжаться: ${num(p.compressed_files)}, экономия ${size(saved)}.`
+      : p.total_files === 0
+        ? 'Подходящих mp3/wav (от 200 КБ) не найдено.'
+        : `Готово: сжато ${num(p.compressed_files)}, уже были актуальны ${num(p.skipped_files)}, экономия ${size(saved)}`
+          + (p.errors ? `. Ошибок: ${num(p.errors)}` : '');
+  } else {
+    show($('media-progress-box'), false);
+    r.className = 'error';
+    r.textContent = d.error || 'Ошибка сжатия аудио';
+  }
+  show(r, true);
+  loadMediaStats();
+});
+
+// --- Автообновление приложения ---
+
+async function checkAppUpdate(loud) {
+  const btnCheck = $('btn-upd-check');
+  const btnInst = $('btn-upd-install');
+  if (loud) {
+    btnCheck.disabled = true;
+    btnCheck.textContent = 'Проверка…';
+  }
+  try {
+    const info = await invoke('check_update');
+    S.appUpdate = info;
+    if (info.has_update && info.download_url) {
+      btnInst.textContent = `Обновить до v${info.latest_version}`;
+      btnInst.title = info.notes || `Скачать и установить версию ${info.latest_version}`;
+      show(btnInst, true);
+      if (loud) toast(`Доступна новая версия v${info.latest_version}`);
+    } else {
+      show(btnInst, false);
+      if (loud) toast(info.message || `У вас актуальная версия v${info.current_version}`);
+    }
+  } catch (e) {
+    if (loud) toast(String(e), true);
+  } finally {
+    if (loud) {
+      btnCheck.disabled = false;
+      btnCheck.textContent = 'Обновления';
+    }
+  }
+}
+
+$('btn-upd-check').addEventListener('click', () => checkAppUpdate(true));
+$('btn-upd-install').addEventListener('click', async () => {
+  const u = S.appUpdate;
+  if (!u || !u.download_url) return;
+  let msg = `Скачать и установить Foundry Client v${u.latest_version}` + (u.size ? ` (${size(u.size)})` : '') + '? Приложение перезапустится автоматически.';
+  if (u.notes) msg += '\n\n' + u.notes.slice(0, 400);
+  if (!(await ask(msg, 'Обновить'))) return;
+  const btn = $('btn-upd-install');
+  btn.disabled = true;
+  btn.textContent = 'Загрузка…';
+  try {
+    await invoke('install_update', { downloadUrl: u.download_url, sha256Url: u.sha256_url || null });
+  } catch (e) {
+    toast(String(e), true);
+    btn.disabled = false;
+    btn.textContent = `Обновить до v${u.latest_version}`;
+  }
+});
+
+listen('update-progress', (e) => {
+  const { done, total } = e.payload;
+  const btn = $('btn-upd-install');
+  btn.textContent = total ? `Загрузка ${Math.min(100, Math.round((done / total) * 100))}%…` : `Загрузка ${mb(done)} МБ…`;
+});
+
 // --- Адреса для игроков ---
+
+let publicCheckSeq = 0;
+let publicInviteReady = '';
+async function checkPublicUrl() {
+  const seq = ++publicCheckSeq;
+  const raw = $('m-public-url').value.trim();
+  const out = $('m-public-check');
+  const btn = $('btn-public-copy');
+  if (!raw) {
+    publicInviteReady = '';
+    btn.disabled = true;
+    show(out, false);
+    return;
+  }
+  try {
+    const inv = await invoke('check_invite', { url: raw });
+    if (seq !== publicCheckSeq) return;
+    publicInviteReady = inv.origin + inv.path;
+    btn.disabled = false;
+    out.className = 'small-text ok';
+    out.textContent = `Готовая ссылка: ${publicInviteReady}` + (inv.radmin ? ' · Radmin VPN' : '');
+    show(out, true);
+  } catch (e) {
+    if (seq !== publicCheckSeq) return;
+    publicInviteReady = '';
+    btn.disabled = true;
+    out.className = 'small-text error';
+    out.textContent = String(e);
+    show(out, true);
+  }
+}
+$('btn-public-copy').addEventListener('click', () => {
+  if (publicInviteReady) copyText(publicInviteReady);
+});
 
 let addresses = [];
 async function loadAddresses() {
@@ -784,7 +1007,10 @@ async function init() {
   pollFoundry();
   loadWorlds(false);
   loadAddresses();
+  loadMediaStats();
   if (S.config.master.node_path || S.config.master.install_dir) checkNode();
+  invoke('app_version').then((v) => { $('app-ver').textContent = 'v' + v; }).catch(() => {});
+  setTimeout(() => checkAppUpdate(false), 2500);
 
   setInterval(pollPlayer, 2000);
   setInterval(pollFoundry, 2000);

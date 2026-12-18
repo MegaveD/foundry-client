@@ -8,4 +8,5 @@
 
 pub mod assets;
 pub mod foundry;
+pub mod media;
 pub mod modules;

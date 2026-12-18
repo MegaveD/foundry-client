@@ -4,13 +4,14 @@
 // и ld пишет «.rsrc merge failure: multiple non-default manifests». Проверено:
 // в работающем exe активен манифест Tauri (comctl32 v6 из WinSxS), так что
 // предупреждение безвредно — заглушаем его.
-#![allow(linker_messages)]
+#![cfg_attr(target_env = "gnu", allow(linker_messages))]
 
 mod config;
 mod master;
 mod mods;
 mod player;
 mod state;
+mod updater;
 
 use std::sync::atomic::Ordering;
 
@@ -30,6 +31,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            updater::cleanup_old_exe();
             let config_dir = app.path().app_config_dir().map_err(|e| format!("Нет папки настроек: {e}"))?;
             let data_dir = app.path().app_local_data_dir().map_err(|e| format!("Нет папки данных: {e}"))?;
             let config_path = config_dir.join("config.json");
@@ -117,7 +119,16 @@ fn main() {
             master::get_foundry_log,
             master::clear_foundry_log,
             master::rebuild_manifest,
+            master::check_ffmpeg,
+            master::media_stats,
+            master::start_media_compress,
+            master::cancel_media_compress,
+            master::clear_media_optimized,
             master::local_addresses,
+            // автообновление
+            updater::app_version,
+            updater::check_update,
+            updater::install_update,
             // модули
             mods::list_modules,
             mods::install_module,

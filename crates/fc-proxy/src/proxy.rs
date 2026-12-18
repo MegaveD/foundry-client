@@ -157,6 +157,14 @@ fn inc(c: &AtomicU64) {
     c.fetch_add(1, Relaxed);
 }
 
+/// Запись манифеста в памяти прокси: ожидаемый ETag и (если есть) путь к сжатой копии.
+#[derive(Debug, Clone)]
+pub struct ManifestTarget {
+    pub etag: String,
+    /// Закодированный URL-путь с «/» к сжатой копии на хосте (например `/fc-media-opt/.../song.mp3.ogg`).
+    pub upstream_raw: Option<String>,
+}
+
 /// Общее состояние прокси.
 pub struct Shared {
     pub up: Upstream,
@@ -164,18 +172,22 @@ pub struct Shared {
     pub cache_dir: PathBuf,
     pub revalidate_ms: u64,
     pub client: HttpClient,
-    /// Декодированный путь с «/» → ETag по манифесту хоста.
-    pub manifest: RwLock<HashMap<String, String>>,
+    /// Декодированный путь с «/» → цель по манифесту хоста.
+    pub manifest: RwLock<HashMap<String, ManifestTarget>>,
     pub stats: Stats,
     pub cancel: CancellationToken,
 }
 
 impl Shared {
+    fn manifest_target(&self, decoded: &str) -> Option<ManifestTarget> {
+        self.manifest.read().unwrap().get(decoded).cloned()
+    }
+
     /// Можно ли отдать файл без запроса к хосту.
     fn is_fresh(&self, decoded: &str, meta: &Meta) -> bool {
-        if let Some(e) = self.manifest.read().unwrap().get(decoded) {
+        if let Some(t) = self.manifest.read().unwrap().get(decoded) {
             // Манифест знает файл: верим только ему.
-            return meta.etag.as_deref() == Some(e.as_str());
+            return meta.etag.as_deref() == Some(t.etag.as_str());
         }
         now_ms().saturating_sub(meta.validated_at) < self.revalidate_ms
     }
@@ -203,8 +215,17 @@ pub async fn fetch_manifest(client: &HttpClient, up: &Upstream) -> Result<Option
     }
 }
 
-fn manifest_map(m: &AssetManifest) -> HashMap<String, String> {
-    m.entries.iter().map(|e| (format!("/{}", e.path.trim_start_matches('/')), e.etag())).collect()
+fn manifest_map(m: &AssetManifest) -> HashMap<String, ManifestTarget> {
+    m.entries
+        .iter()
+        .map(|e| {
+            let key = format!("/{}", e.path.trim_start_matches('/'));
+            let upstream_raw = e
+                .is_optimized()
+                .then(|| crate::prefetch::encode_path(&format!("/{}", e.fetch_path().trim_start_matches('/'))));
+            (key, ManifestTarget { etag: e.effective_etag(), upstream_raw })
+        })
+        .collect()
 }
 
 async fn refresh_manifest(sh: &Shared) {
@@ -518,6 +539,9 @@ async fn handle_static(sh: &Arc<Shared>, req: Request<Incoming>, raw: String, de
     let is_head = parts.method == Method::HEAD;
     let has_range = h.contains_key(header::RANGE);
     let ent = store::entry(&sh.cache_dir, &decoded);
+    let opt_raw = sh.manifest_target(&decoded).and_then(|t| t.upstream_raw);
+    let fetch_raw = opt_raw.as_deref().unwrap_or(&raw);
+    let using_opt = opt_raw.is_some();
 
     if let Some(meta) = ent.load().await {
         if sh.is_fresh(&decoded, &meta) {
@@ -526,17 +550,17 @@ async fn handle_static(sh: &Arc<Shared>, req: Request<Incoming>, raw: String, de
         }
         if is_head {
             inc(&sh.stats.passthrough);
-            return forward(sh, Method::HEAD, &raw, h, None).await;
+            return forward(sh, Method::HEAD, fetch_raw, h, None).await;
         }
         // Условный запрос к хосту.
-        let mut req = upstream_request(sh, Method::GET, &raw, h, true)?;
+        let mut req = upstream_request(sh, Method::GET, fetch_raw, h, true)?;
         if let Some(v) = meta.etag.as_deref().and_then(|e| HeaderValue::from_str(e).ok()) {
             req.headers_mut().insert(header::IF_NONE_MATCH, v);
         }
         if let Some(v) = meta.last_modified.as_deref().and_then(|e| HeaderValue::from_str(e).ok()) {
             req.headers_mut().insert(header::IF_MODIFIED_SINCE, v);
         }
-        let resp = match tokio::time::timeout(REVALIDATE_TIMEOUT, sh.client.request(req)).await {
+        let mut resp = match tokio::time::timeout(REVALIDATE_TIMEOUT, sh.client.request(req)).await {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => {
                 log::debug!("хост недоступен, отдаём из кеша {decoded}: {e}");
@@ -548,6 +572,19 @@ async fn handle_static(sh: &Arc<Shared>, req: Request<Incoming>, raw: String, de
                 return serve_cached(sh, &ent, &meta, h, is_head, "STALE").await;
             }
         };
+        // Если мастер удалил сжатую копию до обновления манифеста — откатываемся на оригинал.
+        let mut active_raw = fetch_raw;
+        if using_opt && (resp.status() == StatusCode::NOT_FOUND || resp.status() == StatusCode::GONE) {
+            active_raw = &raw;
+            let req = upstream_request(sh, Method::GET, active_raw, h, true)?;
+            resp = match tokio::time::timeout(REVALIDATE_TIMEOUT, sh.client.request(req)).await {
+                Ok(Ok(r)) => r,
+                _ => {
+                    inc(&sh.stats.stale_on_error);
+                    return serve_cached(sh, &ent, &meta, h, is_head, "STALE").await;
+                }
+            };
+        }
         let st = resp.status();
         if st == StatusCode::NOT_MODIFIED {
             let mut m = meta.clone();
@@ -570,7 +607,7 @@ async fn handle_static(sh: &Arc<Shared>, req: Request<Incoming>, raw: String, de
                 let meta = meta_from_headers(&p.headers, &decoded);
                 tokio::spawn(pump(sh.clone(), ent, meta, content_length(&p.headers), body, g, None));
             }
-            return forward(sh, Method::GET, &raw, h, Some("MISS")).await;
+            return forward(sh, Method::GET, active_raw, h, Some("MISS")).await;
         }
         if st == StatusCode::NOT_FOUND || st == StatusCode::GONE {
             ent.remove().await;
@@ -588,21 +625,38 @@ async fn handle_static(sh: &Arc<Shared>, req: Request<Incoming>, raw: String, de
     // Промах.
     if is_head {
         inc(&sh.stats.passthrough);
-        return forward(sh, Method::HEAD, &raw, h, None).await;
+        let resp = sh.client.request(upstream_request(sh, Method::HEAD, fetch_raw, h, false)?).await?;
+        if using_opt && (resp.status() == StatusCode::NOT_FOUND || resp.status() == StatusCode::GONE) {
+            return forward(sh, Method::HEAD, &raw, h, None).await;
+        }
+        return Ok(relay(sh, resp, None));
     }
     inc(&sh.stats.misses);
     if has_range {
         // Клиенту — сразу кусок с хоста, в фоне — весь файл в кеш.
+        let resp = sh.client.request(upstream_request(sh, Method::GET, fetch_raw, h, false)?).await?;
+        let (resp, bg_raw) = if using_opt && (resp.status() == StatusCode::NOT_FOUND || resp.status() == StatusCode::GONE) {
+            (sh.client.request(upstream_request(sh, Method::GET, &raw, h, false)?).await?, raw.clone())
+        } else {
+            (resp, fetch_raw.to_string())
+        };
         if let Some(g) = ent.try_lock() {
-            tokio::spawn(background_fill(sh.clone(), ent, decoded, raw.clone(), h.clone(), g));
+            tokio::spawn(background_fill(sh.clone(), ent, decoded, bg_raw, h.clone(), g));
         }
-        return forward(sh, Method::GET, &raw, h, Some("MISS")).await;
+        return Ok(relay(sh, resp, Some("MISS")));
     }
     let Some(g) = ent.try_lock() else {
         // Файл уже докачивается другим запросом.
-        return forward(sh, Method::GET, &raw, h, Some("MISS")).await;
+        let resp = sh.client.request(upstream_request(sh, Method::GET, fetch_raw, h, false)?).await?;
+        if using_opt && (resp.status() == StatusCode::NOT_FOUND || resp.status() == StatusCode::GONE) {
+            return forward(sh, Method::GET, &raw, h, Some("MISS")).await;
+        }
+        return Ok(relay(sh, resp, Some("MISS")));
     };
-    let resp = sh.client.request(upstream_request(sh, Method::GET, &raw, h, true)?).await?;
+    let mut resp = sh.client.request(upstream_request(sh, Method::GET, fetch_raw, h, true)?).await?;
+    if using_opt && (resp.status() == StatusCode::NOT_FOUND || resp.status() == StatusCode::GONE) {
+        resp = sh.client.request(upstream_request(sh, Method::GET, &raw, h, true)?).await?;
+    }
     if resp.status() == StatusCode::OK && cacheable_response(resp.headers()) {
         Ok(tee(sh, ent, &decoded, resp, g))
     } else {
