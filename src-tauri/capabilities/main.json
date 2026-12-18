@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Права только для главного окна (локальный интерфейс). Окно игры права не получает.",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:default"]
+}

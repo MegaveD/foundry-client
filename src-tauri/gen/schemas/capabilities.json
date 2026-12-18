@@ -1,0 +1,1 @@
+{"main":{"identifier":"main","description":"Права только для главного окна (локальный интерфейс). Окно игры права не получает.","local":true,"windows":["main"],"permissions":["core:default","dialog:default"]}}

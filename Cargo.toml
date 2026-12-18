@@ -1,0 +1,11 @@
+# Рабочее пространство приложения «Foundry Client»
+[workspace]
+resolver = "2"
+members = ["crates/fc-proxy", "crates/fc-master", "src-tauri"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+
+[profile.release]
+opt-level = 3

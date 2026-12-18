@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Foundry Client</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Foundry Client</div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="player" role="tab">Игрок</button>
+      <button class="tab" data-tab="master" role="tab">Мастер</button>
+      <button class="tab" data-tab="modules" role="tab">Модули</button>
+    </nav>
+    <div id="foundry-badge" class="badge hidden">Сервер Foundry запущен</div>
+  </header>
+
+  <main>
+    <!-- ===================== Игрок ===================== -->
+    <section id="tab-player" class="tabpage active">
+      <div class="player-layout">
+        <aside class="card servers">
+          <div class="card-head">
+            <h2>Серверы</h2>
+            <button id="btn-add-server" class="btn small primary">Добавить</button>
+          </div>
+          <ul id="server-list" class="server-list"></ul>
+          <p id="server-empty" class="muted hidden">Серверов пока нет. Нажмите «Добавить» и вставьте ссылку-приглашение от мастера.</p>
+        </aside>
+
+        <div class="player-main">
+          <div id="server-none" class="card muted">Выберите сервер слева или добавьте новый.</div>
+
+          <div id="server-panel" class="hidden">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 id="srv-name"></h2>
+                  <div class="sub"><span id="srv-link"></span> <span id="srv-radmin" class="tag hidden">Radmin VPN</span></div>
+                </div>
+                <div class="actions">
+                  <button id="btn-edit-server" class="btn small">Изменить</button>
+                  <button id="btn-remove-server" class="btn small danger">Удалить</button>
+                </div>
+              </div>
+              <div class="row">
+                <button id="btn-connect" class="btn primary big">Подключиться</button>
+                <button id="btn-disconnect" class="btn big hidden">Отключиться</button>
+                <span id="conn-status" class="status"></span>
+              </div>
+              <p id="srv-error" class="error hidden"></p>
+            </div>
+
+            <div class="card">
+              <h3>Кеш при игре</h3>
+              <div class="stats">
+                <div class="stat"><b id="st-hit">—</b><span>HIT<br><small>из кеша сразу</small></span></div>
+                <div class="stat"><b id="st-reval">—</b><span>REVALIDATED<br><small>из кеша после проверки</small></span></div>
+                <div class="stat"><b id="st-miss">—</b><span>MISS<br><small>скачано с хоста</small></span></div>
+                <div class="stat"><b id="st-stale">—</b><span>STALE<br><small>хост недоступен</small></span></div>
+                <div class="stat"><b id="st-mb-cache">—</b><span>МБ из кеша</span></div>
+                <div class="stat"><b id="st-mb-up">—</b><span>МБ с хоста</span></div>
+              </div>
+              <p class="muted small-text">Статистика обновляется раз в 2 секунды, пока открыто окно игры.</p>
+            </div>
+
+            <div class="card">
+              <h3>Скачать заранее</h3>
+              <p class="muted small-text">Загрузит карты, токены, музыку и звуки мира в кеш до начала игры. Мастер должен включить раздачу манифеста.</p>
+              <div class="row">
+                <label class="inline">Лимит скорости
+                  <input id="pf-limit" type="number" min="0" step="1" value="0" class="num"> Мбит/с
+                </label>
+                <span class="muted small-text">0 — без лимита</span>
+              </div>
+              <div class="row">
+                <button id="btn-prefetch" class="btn primary">Скачать заранее</button>
+                <button id="btn-prefetch-cancel" class="btn hidden">Отмена</button>
+              </div>
+              <div id="pf-box" class="hidden">
+                <div class="progress"><div id="pf-bar" class="bar"></div></div>
+                <div class="pf-info">
+                  <span id="pf-files"></span>
+                  <span id="pf-bytes"></span>
+                  <span id="pf-errors" class="warn"></span>
+                </div>
+                <div id="pf-current" class="mono ellipsis muted"></div>
+              </div>
+              <p id="pf-result" class="hidden"></p>
+            </div>
+
+            <div class="card">
+              <h3>Кеш на диске</h3>
+              <div class="row">
+                <span id="cache-size">—</span>
+                <button id="btn-cache-refresh" class="btn small">Обновить</button>
+                <button id="btn-cache-clear" class="btn small danger">Очистить кеш</button>
+              </div>
+              <p class="muted small-text">Очистить можно только когда сервер отключён.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== Мастер ===================== -->
+    <section id="tab-master" class="tabpage">
+      <div class="grid2">
+        <div class="card">
+          <h3>Пути</h3>
+          <label class="field">Папка Foundry
+            <div class="pick"><input id="m-install" type="text" placeholder="например C:\Program Files\Foundry Virtual Tabletop"><button class="btn small" data-browse="m-install">Обзор…</button></div>
+          </label>
+          <label class="field">Папка данных
+            <div class="pick"><input id="m-data" type="text" placeholder="папка, внутри которой Data, Config, Logs"><button class="btn small" data-browse="m-data">Обзор…</button></div>
+          </label>
+          <label class="field">node.exe <span class="muted">(необязательно; пусто — из PATH)</span>
+            <div class="pick"><input id="m-node" type="text" placeholder="пусто — node из PATH"><button class="btn small" data-browse="m-node">Обзор…</button></div>
+          </label>
+          <div class="row">
+            <span>Node: <b id="node-version">—</b></span>
+            <button id="btn-node-check" class="btn small">Проверить</button>
+          </div>
+          <p id="node-warning" class="warn hidden"></p>
+          <p class="muted small-text">Foundry v13 работает на Node 20–22. Позже в приложение можно будет добавить Portable Node 22, чтобы не ставить Node отдельно.</p>
+        </div>
+
+        <div class="card">
+          <h3>Запуск сервера</h3>
+          <div class="row">
+            <label class="inline">Порт <input id="m-port" type="number" min="1" max="65535" value="30000" class="num"></label>
+          </div>
+          <label class="field">Мир
+            <div class="pick">
+              <select id="m-world"><option value="">без автозапуска</option></select>
+              <button id="btn-worlds" class="btn small">Обновить</button>
+            </div>
+          </label>
+          <label class="check"><input id="m-share" type="checkbox" checked> Раздавать игрокам манифест ассетов (для «Скачать заранее»)</label>
+          <div class="row">
+            <button id="btn-start" class="btn primary big">Запустить</button>
+            <button id="btn-stop" class="btn big" disabled>Остановить</button>
+            <button id="btn-master-game" class="btn big" disabled title="Открыть свой запущенный Foundry в окне приложения">Войти в игру</button>
+            <span id="foundry-status" class="status">Остановлен</span>
+          </div>
+          <p id="master-error" class="error hidden"></p>
+        </div>
+
+        <div class="card">
+          <h3>Ссылка для игроков</h3>
+          <ul id="addr-list" class="addr-list"></ul>
+          <p class="muted small-text">Адрес 26.x.x.x — Radmin VPN. Для белого IP дайте игрокам ваш внешний адрес с тем же портом (порт должен быть открыт на роутере). Внешний IP приложение не определяет.</p>
+          <button id="btn-addr-refresh" class="btn small">Обновить адреса</button>
+        </div>
+
+        <div class="card">
+          <h3>Манифест ассетов</h3>
+          <p class="muted small-text">Список картинок, звуков и шрифтов, которые игроки могут скачать заранее. Строится сам при запуске, если включена раздача.</p>
+          <div class="row">
+            <button id="btn-manifest" class="btn">Обновить манифест ассетов</button>
+            <span id="manifest-result" class="status"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Лог сервера</h3>
+          <div class="actions">
+            <label class="check small-text"><input id="log-follow" type="checkbox" checked> прокручивать вниз</label>
+            <button id="btn-log-clear" class="btn small">Очистить</button>
+          </div>
+        </div>
+        <pre id="log" class="log"></pre>
+      </div>
+    </section>
+
+    <!-- ===================== Модули ===================== -->
+    <section id="tab-modules" class="tabpage">
+      <div class="card">
+        <h3>Добавить модуль</h3>
+        <div class="pick">
+          <input id="mod-url" type="text" placeholder="ссылка на manifest (module.json), например https://github.com/…/module.json">
+          <button id="btn-mod-install" class="btn primary">Добавить</button>
+        </div>
+        <div id="mod-progress-box" class="hidden">
+          <div class="progress"><div id="mod-bar" class="bar"></div></div>
+          <div id="mod-progress-text" class="muted small-text"></div>
+        </div>
+        <p id="mod-message" class="hidden"></p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Установленные модули <span id="mod-count" class="muted"></span></h3>
+          <div class="actions">
+            <button id="btn-mod-refresh" class="btn small">Обновить список</button>
+            <button id="btn-mod-updates" class="btn small">Проверить обновления</button>
+            <button id="btn-mod-export" class="btn small">Экспорт набора…</button>
+            <button id="btn-mod-import" class="btn small">Импорт набора…</button>
+          </div>
+        </div>
+        <p id="mod-lock" class="warn hidden">Сервер Foundry запущен: включение, отключение, обновление и удаление модулей недоступны. Остановите сервер на вкладке «Мастер».</p>
+        <div class="table-wrap">
+          <table class="mods">
+            <thead><tr><th>Название</th><th>id</th><th>Версия</th><th>Совместимость</th><th>Включён</th><th></th></tr></thead>
+            <tbody id="mod-table"></tbody>
+          </table>
+        </div>
+        <p id="mod-empty" class="muted hidden"></p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Окно добавления/изменения сервера -->
+  <div id="modal" class="modal hidden">
+    <div class="modal-box">
+      <h3 id="modal-title">Новый сервер</h3>
+      <label class="field">Название
+        <input id="srv-in-name" type="text" maxlength="80" placeholder="например «Стол у Пети»">
+      </label>
+      <label class="field">Ссылка-приглашение
+        <input id="srv-in-url" type="text" placeholder="http://26.12.34.56:30000/join или https://….tuna.free/join">
+      </label>
+      <p id="srv-in-check" class="small-text muted">Подойдёт ссылка из Foundry или просто IP:порт.</p>
+      <div class="row right">
+        <button id="modal-cancel" class="btn">Отмена</button>
+        <button id="modal-ok" class="btn primary">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+[package]
+name = "fc-master"
+description = "Режим мастера: запуск Foundry, менеджер модулей, манифест ассетов"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fc-proxy = { path = "../fc-proxy" }
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+walkdir = "2"
+trash = "5"
+anyhow = "1"
+futures-util = "0.3"
+log = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
