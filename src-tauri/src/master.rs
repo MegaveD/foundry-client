@@ -130,6 +130,9 @@ pub async fn start_foundry(app: AppHandle, state: State<'_, AppState>, settings:
     if state.foundry_active() {
         return Err("Сервер Foundry уже запущен".into());
     }
+    if state.modules_busy.load(Ordering::SeqCst) {
+        return Err("Идёт установка или обновление модулей. Дождитесь окончания и запустите сервер".into());
+    }
     let s2 = settings.clone();
     state.update_config(move |cfg| {
         cfg.master = s2;

@@ -67,7 +67,7 @@ ui/                     интерфейс главного окна (чисты
 
 ## Сборка и тесты
 
-Тулчейн: `stable-x86_64-pc-windows-msvc` (установлены Visual Studio Build Tools 2022 с C++ / Windows SDK и `rustup` MSVC).
+Тулчейн: `stable-x86_64-pc-windows-msvc` (Visual Studio Build Tools 2022 с C++ / Windows SDK). На ноутбуке пользователя по умолчанию стоит `gnu`, поэтому MSVC указывать явно: `cargo +stable-x86_64-pc-windows-msvc …`.
 
 ```powershell
 cargo test --workspace
@@ -84,7 +84,7 @@ cargo test --workspace
 Релизная сборка:
 ```powershell
 cd src-tauri
-cargo tauri build --no-bundle
+cargo +stable-x86_64-pc-windows-msvc tauri build --no-bundle
 ```
 Получается **один** файл `target\release\foundry-client.exe`: на MSVC `webview2-com-sys` и `static_vcruntime` линкуют загрузчик WebView2 и рантайм VC++ статически, дополнительные DLL рядом не нужны (проверено через `dumpbin /DEPENDENTS` и запуском из пустой папки). Сборка на `windows-gnu` технически тоже работает, но для неё по-прежнему требуется `WebView2Loader.dll` рядом.
 
@@ -127,7 +127,7 @@ cargo tauri build --no-bundle
 - Окно игры одно: перед переключением сервера его нужно закрыть.
 - Блок «Ссылка для игроков» автоматически определяет только локальные адреса и Radmin; внешний IP или ссылку Tuna мастер вводит вручную в поле «Своя ссылка» (сохраняется и проверяется автоматически).
 - Ссылка бесплатного Tuna может меняться. Новая ссылка = новый сервер в списке и новый кеш.
-- Установка нового модуля и импорт набора не блокируются при запущенном сервере (остальные действия с модулями блокируются).
+- Автообновление работает только с **публичным** репозиторием: приложение обращается к GitHub без входа, закрытый отвечает 404. Порядок поиска — `DEFAULT_UPDATE_REPOS` в `updater.rs`: `MegaveD/foundry-client-releases`, затем `MegaveD/foundry-client`. Версия 0.1.0 ищет только во втором.
 - `update_module` и `import_set` ставят версию, которую сейчас отдаёт manifest-URL, а не версию из набора.
 - Статистика прокси обнуляется при закрытии окна игры.
 - `#![cfg_attr(target_env = "gnu", allow(linker_messages))]` в `main.rs` действует только на GNU-сборках; на MSVC предупреждения линкера не скрываются.

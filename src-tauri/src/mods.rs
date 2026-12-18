@@ -45,6 +45,7 @@ pub async fn install_module(app: AppHandle, state: State<'_, AppState>, manifest
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("Нужна ссылка на module.json (manifest), начинается с https://".into());
     }
+    ensure_stopped(&state)?;
     let dp = data_path(&state)?;
     let _busy = BusyGuard::take(&state.modules_busy, BUSY)?;
     let ev = app.clone();
@@ -127,6 +128,7 @@ pub async fn export_module_set(state: State<'_, AppState>, path: String) -> Resu
 
 #[tauri::command]
 pub async fn import_module_set(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<ImportReport, String> {
+    ensure_stopped(&state)?;
     let dp = data_path(&state)?;
     let text = tokio::fs::read_to_string(&path).await.map_err(|e| format!("Не удалось прочитать файл {path}: {e}"))?;
     let set: ModuleSet = serde_json::from_str(&text).map_err(|e| format!("Файл не похож на набор модулей: {e}"))?;

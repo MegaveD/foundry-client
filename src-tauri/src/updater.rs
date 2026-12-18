@@ -21,8 +21,10 @@ use tokio::io::AsyncWriteExt;
 
 use crate::state::{emit_main, AppState, BusyGuard, Throttle};
 
-/// Репозиторий обновлений по умолчанию (`владелец/репо` на GitHub).
-pub const DEFAULT_UPDATE_REPO: &str = "MegaveD/foundry-client";
+/// Репозитории обновлений по умолчанию, по порядку. Приложение обращается к GitHub
+/// без входа в аккаунт, поэтому закрытый репозиторий для него «не существует» (404).
+/// Первый — публичный, только с готовыми exe; второй — репозиторий с кодом.
+pub const DEFAULT_UPDATE_REPOS: [&str; 2] = ["MegaveD/foundry-client-releases", "MegaveD/foundry-client"];
 
 /// Текущая версия приложения из Cargo.toml.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -52,10 +54,17 @@ pub fn cleanup_old_exe() {
     }
 }
 
-/// Выбрать репозиторий обновлений (`владелец/репо`).
-pub fn resolve_repo(configured: &str) -> Result<String, String> {
-    let r = configured.trim().trim_matches('/');
-    let repo = if r.is_empty() { DEFAULT_UPDATE_REPO } else { r };
+/// Где искать обновления: репозиторий из настроек или список по умолчанию.
+pub fn resolve_repos(configured: &str) -> Result<Vec<String>, String> {
+    if configured.trim().trim_matches('/').is_empty() {
+        return Ok(DEFAULT_UPDATE_REPOS.iter().map(|r| r.to_string()).collect());
+    }
+    Ok(vec![check_repo(configured)?])
+}
+
+/// Проверить вид `владелец/репо`.
+fn check_repo(configured: &str) -> Result<String, String> {
+    let repo = configured.trim().trim_matches('/');
     let mut parts = repo.split('/');
     let owner = parts.next().unwrap_or("");
     let name = parts.next().unwrap_or("");
@@ -165,17 +174,25 @@ pub fn app_version() -> String {
 /// Проверить наличие новой версии на GitHub Releases.
 #[tauri::command]
 pub async fn check_update(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
-    let repo = resolve_repo(&state.config().update_repo)?;
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let repos = resolve_repos(&state.config().update_repo)?;
     let client = http_client()?;
-    let resp = client
-        .get(&url)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| format!("Не удалось проверить обновления: {e}"))?;
+    let mut found = None;
+    for repo in &repos {
+        let resp = client
+            .get(format!("https://api.github.com/repos/{repo}/releases/latest"))
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|e| format!("Не удалось проверить обновления: {e}"))?;
+        // 404 — нет репозитория, нет релизов или репозиторий закрытый: пробуем следующий.
+        if resp.status() != reqwest::StatusCode::NOT_FOUND {
+            found = Some((repo.clone(), resp));
+            break;
+        }
+    }
 
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+    let Some((repo, resp)) = found else {
+        let repo = repos[0].clone();
         return Ok(UpdateInfo {
             current_version: APP_VERSION.into(),
             latest_version: None,
@@ -186,9 +203,9 @@ pub async fn check_update(state: State<'_, AppState>) -> Result<UpdateInfo, Stri
             sha256_url: None,
             size: 0,
             repo,
-            message: Some("Опубликованных релизов пока нет".into()),
+            message: Some("Обновления недоступны: на GitHub нет открытых релизов (или репозиторий закрыт)".into()),
         });
-    }
+    };
     if !resp.status().is_success() {
         return Err(format!("GitHub ответил кодом {} при проверке обновлений", resp.status()));
     }
@@ -374,10 +391,13 @@ mod tests {
 
     #[test]
     fn repo_validation() {
-        assert_eq!(resolve_repo("").unwrap(), DEFAULT_UPDATE_REPO);
-        assert_eq!(resolve_repo(" user/my-repo ").unwrap(), "user/my-repo");
-        assert!(resolve_repo("только-одно").is_err());
-        assert!(resolve_repo("a/b/c").is_err());
+        assert_eq!(resolve_repos("").unwrap(), DEFAULT_UPDATE_REPOS);
+        assert_eq!(resolve_repos(" user/my-repo ").unwrap(), ["user/my-repo"]);
+        assert!(resolve_repos("только-одно").is_err());
+        assert!(resolve_repos("a/b/c").is_err());
+        for r in DEFAULT_UPDATE_REPOS {
+            assert!(check_repo(r).is_ok());
+        }
     }
 
     #[test]

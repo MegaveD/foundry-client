@@ -816,7 +816,12 @@ $('btn-addr-refresh').addEventListener('click', loadAddresses);
 const LOCK_HINT = 'Недоступно, пока сервер Foundry запущен';
 
 function renderModuleLock() {
-  show($('mod-lock'), foundryActive());
+  const active = foundryActive();
+  show($('mod-lock'), active);
+  ['btn-mod-install', 'btn-mod-import'].forEach((id) => {
+    $(id).disabled = active || S.modulesBusy;
+    $(id).title = active ? LOCK_HINT : '';
+  });
 }
 
 function modMessage(text, cls) {
@@ -828,7 +833,8 @@ function modMessage(text, cls) {
 
 function setModulesBusy(busy) {
   S.modulesBusy = busy;
-  ['btn-mod-install', 'btn-mod-updates', 'btn-mod-import', 'btn-mod-refresh'].forEach((id) => ($(id).disabled = busy));
+  ['btn-mod-updates', 'btn-mod-refresh'].forEach((id) => ($(id).disabled = busy));
+  renderModuleLock();
   renderModules();
 }
 
