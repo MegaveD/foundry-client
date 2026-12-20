@@ -83,11 +83,17 @@ pub fn foundry_etag(size: u64, mtime_ms: u64) -> String {
 }
 
 /// Весь манифест.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AssetManifest {
     pub version: u32,
     /// Когда создан, мс Unix-эпохи.
     pub generated_ms: u64,
+    /// Постоянный анонимный ID хоста мастера (чтобы обновлять ссылку Tuna без потери кеша).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    /// ID выбранного мира (если манифест собран для конкретного мира).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
     pub entries: Vec<AssetEntry>,
 }
 

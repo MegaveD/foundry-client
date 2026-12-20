@@ -1,9 +1,11 @@
-//! Сжатие тяжёлого аудио у мастера (`mp3`/`wav` → `ogg/opus`) через FFmpeg.
+//! Сжатие тяжёлых медиа у мастера через FFmpeg:
+//! - аудио (`mp3`/`wav` → `ogg/opus`);
+//! - картинки и карты (`png`/`jpg`/`jpeg` → `webp`).
 //!
 //! Оригинальные файлы Foundry **не изменяются и не удаляются**. Сжатые копии
-//! складываются в `<data>/Data/fc-media-opt/<относительный путь>.ogg` и
+//! складываются в `<data>/Data/fc-media-opt/<относительный путь>.(ogg|webp)` и
 //! указываются в `fc-asset-manifest.json` как `opt_path`. Прокси игрока
-//! прозрачно качает лёгкий `.ogg` вместо `.mp3`, а обычные браузеры без
+//! прозрачно качает лёгкую копию вместо оригинала, а обычные браузеры без
 //! клиента по-прежнему получают оригинальный файл.
 
 use std::collections::VecDeque;
@@ -26,18 +28,62 @@ pub const OPT_DIR: &str = "fc-media-opt";
 /// Битрейт Opus по умолчанию (кбит/с): на слух близок к MP3 256+, а весит в 3–4 раза меньше.
 pub const DEFAULT_BITRATE_KBPS: u32 = 96;
 
-/// Минимальный размер файла для сжатия (200 КБ): крошечные звуки сжимать нет смысла.
+/// Качество WebP по умолчанию (0–100): визуально почти неотличимо, вес в 3–5 раз меньше.
+pub const DEFAULT_WEBP_QUALITY: u8 = 82;
+
+/// Минимальный размер аудиофайла для сжатия (200 КБ).
 pub const DEFAULT_MIN_SIZE_BYTES: u64 = 200 * 1024;
+
+/// Минимальный размер картинки для сжатия (250 КБ — мелкие иконки не трогаем).
+pub const DEFAULT_IMAGE_MIN_SIZE_BYTES: u64 = 250 * 1024;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Поддерживается ли сжатие для данного пути (по расширению).
+/// Тип медиафайла для сжатия.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Audio,
+    Image,
+}
+
+/// Поддерживается ли сжатие аудио для данного пути.
 pub fn is_compressible_audio(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name.rsplit_once('.') {
         Some((_, ext)) => ext.eq_ignore_ascii_case("mp3") || ext.eq_ignore_ascii_case("wav"),
         None => false,
+    }
+}
+
+/// Поддерживается ли сжатие картинки для данного пути.
+pub fn is_compressible_image(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        Some((_, ext)) => {
+            ext.eq_ignore_ascii_case("png") || ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg")
+        }
+        None => false,
+    }
+}
+
+/// Определить тип сжимаемого медиа по пути.
+pub fn media_kind(path: &str) -> Option<MediaKind> {
+    if is_compressible_audio(path) {
+        Some(MediaKind::Audio)
+    } else if is_compressible_image(path) {
+        Some(MediaKind::Image)
+    } else {
+        None
+    }
+}
+
+/// Расширение сжатой копии (`.ogg` для аудио, `.webp` для картинок).
+pub fn opt_ext(rel_url_path: &str) -> &'static str {
+    if is_compressible_image(rel_url_path) {
+        "webp"
+    } else {
+        "ogg"
     }
 }
 
@@ -50,13 +96,14 @@ pub fn opt_file_path(data_dir: &Path, rel_url_path: &str) -> PathBuf {
         }
     }
     let mut os = p.into_os_string();
-    os.push(".ogg");
+    os.push(".");
+    os.push(opt_ext(rel_url_path));
     PathBuf::from(os)
 }
 
 /// URL-путь сжатой копии (без ведущего `/`).
 pub fn opt_url_path(rel_url_path: &str) -> String {
-    format!("{OPT_DIR}/{rel_url_path}.ogg")
+    format!("{OPT_DIR}/{rel_url_path}.{}", opt_ext(rel_url_path))
 }
 
 /// Проверить `ffmpeg` и вернуть первую строку `ffmpeg -version`.
@@ -87,22 +134,33 @@ pub fn ffmpeg_version(ffmpeg_path: Option<&Path>) -> anyhow::Result<String> {
     Ok(first)
 }
 
-/// Сводка по аудиофайлам в `<data>/Data`.
+/// Сводка по аудио и картинкам в `<data>/Data`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MediaStats {
-    /// Всего .mp3 и .wav файлов в Data.
+    /// Всего исходных файлов (mp3/wav + png/jpg/jpeg) в Data.
     pub source_files: u64,
     pub source_bytes: u64,
-    /// Подходящих для сжатия (>= min_size_bytes).
+    /// Подходящих для сжатия (по порогу размера).
     pub compressible_files: u64,
     pub compressible_bytes: u64,
     /// Уже сжатых (есть свежая копия в `fc-media-opt`).
     pub optimized_files: u64,
     pub optimized_orig_bytes: u64,
     pub optimized_bytes: u64,
+    /// Раздельно: аудио.
+    pub audio_compressible_files: u64,
+    pub audio_compressible_bytes: u64,
+    pub audio_optimized_files: u64,
+    pub audio_saved_bytes: u64,
+    /// Раздельно: картинки.
+    pub image_compressible_files: u64,
+    pub image_compressible_bytes: u64,
+    pub image_optimized_files: u64,
+    pub image_saved_bytes: u64,
 }
 
-struct AudioItem {
+struct MediaItem {
+    kind: MediaKind,
     rel_url: String,
     src_path: PathBuf,
     src_size: u64,
@@ -110,7 +168,7 @@ struct AudioItem {
     opt_path: PathBuf,
 }
 
-fn scan_audio(data_path: &Path) -> anyhow::Result<Vec<AudioItem>> {
+fn scan_media(data_path: &Path) -> anyhow::Result<Vec<MediaItem>> {
     let data = data_path.join("Data");
     if !data.is_dir() {
         bail!("В папке данных «{}» нет папки Data.", data_path.display());
@@ -149,13 +207,12 @@ fn scan_audio(data_path: &Path) -> anyhow::Result<Vec<AudioItem>> {
             continue;
         }
         let rel_url = parts.join("/");
-        if !is_compressible_audio(&rel_url) {
-            continue;
-        }
+        let Some(kind) = media_kind(&rel_url) else { continue };
         let Ok(meta) = entry.metadata() else { continue };
         let src_mtime_ms = meta.modified().map(mtime_ms).unwrap_or(0);
         let opt_path = opt_file_path(&data, &rel_url);
-        items.push(AudioItem {
+        items.push(MediaItem {
+            kind,
             rel_url,
             src_path: entry.path().to_path_buf(),
             src_size: meta.len(),
@@ -182,32 +239,69 @@ pub fn fresh_opt_meta(opt_path: &Path, src_size: u64, src_mtime_ms: u64) -> Opti
     }
 }
 
-/// Подсчитать статистику аудио и уже сжатых копий.
-pub fn media_stats(data_path: &Path, min_size_bytes: u64) -> anyhow::Result<MediaStats> {
-    let items = scan_audio(data_path)?;
+/// Подсчитать статистику аудио, картинок и уже сжатых копий.
+pub fn media_stats(data_path: &Path, min_audio_bytes: u64) -> anyhow::Result<MediaStats> {
+    media_stats_with_thresholds(data_path, min_audio_bytes, DEFAULT_IMAGE_MIN_SIZE_BYTES)
+}
+
+pub fn media_stats_with_thresholds(
+    data_path: &Path,
+    min_audio_bytes: u64,
+    min_image_bytes: u64,
+) -> anyhow::Result<MediaStats> {
+    let items = scan_media(data_path)?;
     let mut st = MediaStats::default();
     for it in items {
         st.source_files += 1;
         st.source_bytes += it.src_size;
-        if it.src_size >= min_size_bytes {
+        let threshold = match it.kind {
+            MediaKind::Audio => min_audio_bytes,
+            MediaKind::Image => min_image_bytes,
+        };
+        if it.src_size >= threshold {
             st.compressible_files += 1;
             st.compressible_bytes += it.src_size;
+            match it.kind {
+                MediaKind::Audio => {
+                    st.audio_compressible_files += 1;
+                    st.audio_compressible_bytes += it.src_size;
+                }
+                MediaKind::Image => {
+                    st.image_compressible_files += 1;
+                    st.image_compressible_bytes += it.src_size;
+                }
+            }
         }
         if let Some((opt_sz, _)) = fresh_opt_meta(&it.opt_path, it.src_size, it.src_mtime_ms) {
             st.optimized_files += 1;
             st.optimized_orig_bytes += it.src_size;
             st.optimized_bytes += opt_sz;
+            let saved = it.src_size.saturating_sub(opt_sz);
+            match it.kind {
+                MediaKind::Audio => {
+                    st.audio_optimized_files += 1;
+                    st.audio_saved_bytes += saved;
+                }
+                MediaKind::Image => {
+                    st.image_optimized_files += 1;
+                    st.image_saved_bytes += saved;
+                }
+            }
         }
     }
     Ok(st)
 }
 
-/// Параметры сжатия.
+/// Параметры сжатия медиа.
 #[derive(Debug, Clone)]
 pub struct CompressOptions {
     pub ffmpeg_path: Option<PathBuf>,
+    pub compress_audio: bool,
+    pub compress_images: bool,
     pub bitrate_kbps: u32,
+    pub webp_quality: u8,
     pub min_size_bytes: u64,
+    pub image_min_size_bytes: u64,
     pub concurrency: usize,
 }
 
@@ -216,14 +310,18 @@ impl Default for CompressOptions {
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
         Self {
             ffmpeg_path: None,
+            compress_audio: true,
+            compress_images: true,
             bitrate_kbps: DEFAULT_BITRATE_KBPS,
+            webp_quality: DEFAULT_WEBP_QUALITY,
             min_size_bytes: DEFAULT_MIN_SIZE_BYTES,
+            image_min_size_bytes: DEFAULT_IMAGE_MIN_SIZE_BYTES,
             concurrency: (cores / 2).clamp(1, 4),
         }
     }
 }
 
-/// Прогресс сжатия аудио.
+/// Прогресс сжатия медиа.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CompressProgress {
     pub total_files: u64,
@@ -238,7 +336,15 @@ pub struct CompressProgress {
     pub cancelled: bool,
 }
 
-fn transcode_one(ffmpeg: &Path, src: &Path, dst: &Path, bitrate_kbps: u32, src_size: u64) -> anyhow::Result<Option<u64>> {
+fn transcode_one(
+    ffmpeg: &Path,
+    kind: MediaKind,
+    src: &Path,
+    dst: &Path,
+    bitrate_kbps: u32,
+    webp_quality: u8,
+    src_size: u64,
+) -> anyhow::Result<Option<u64>> {
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("не удалось создать папку {}", parent.display()))?;
     }
@@ -247,15 +353,22 @@ fn transcode_one(ffmpeg: &Path, src: &Path, dst: &Path, bitrate_kbps: u32, src_s
         os.push(format!(".{}.tmp", std::process::id()));
         PathBuf::from(os)
     };
-    let bitrate = format!("{}k", bitrate_kbps.clamp(32, 192));
     let mut cmd = Command::new(ffmpeg);
-    cmd.args(["-nostdin", "-y", "-v", "error", "-i"])
-        .arg(src)
-        .args(["-vn", "-map", "0:a:0", "-c:a", "libopus", "-b:a", &bitrate, "-vbr", "on", "-application", "audio", "-f", "ogg"])
-        .arg(&tmp)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+    cmd.args(["-nostdin", "-y", "-v", "error", "-i"]).arg(src);
+    match kind {
+        MediaKind::Audio => {
+            let bitrate = format!("{}k", bitrate_kbps.clamp(32, 192));
+            cmd.args([
+                "-vn", "-map", "0:a:0", "-c:a", "libopus", "-b:a", &bitrate, "-vbr", "on", "-application", "audio", "-f",
+                "ogg",
+            ]);
+        }
+        MediaKind::Image => {
+            let q = webp_quality.clamp(50, 95).to_string();
+            cmd.args(["-frames:v", "1", "-c:v", "libwebp", "-quality", &q, "-compression_level", "4", "-f", "webp"]);
+        }
+    }
+    cmd.arg(&tmp).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -272,7 +385,6 @@ fn transcode_one(ffmpeg: &Path, src: &Path, dst: &Path, bitrate_kbps: u32, src_s
         let _ = std::fs::remove_file(&tmp);
         return Ok(None);
     }
-    // На Windows rename поверх существующего файла может упасть — сначала убираем старый.
     if dst.exists() {
         let _ = std::fs::remove_file(dst);
     }
@@ -283,18 +395,23 @@ fn transcode_one(ffmpeg: &Path, src: &Path, dst: &Path, bitrate_kbps: u32, src_s
     Ok(Some(new_size))
 }
 
-/// Сжать все подходящие `.mp3` и `.wav` в `<data>/Data` в `ogg/opus`.
-pub fn compress_audio(
+/// Сжать выбранные медиафайлы (аудио и/или картинки) в `<data>/Data` в `fc-media-opt/`.
+pub fn compress_media(
     data_path: &Path,
     opts: CompressOptions,
     cancel: Arc<AtomicBool>,
     on_progress: impl Fn(&CompressProgress) + Send + Sync,
 ) -> anyhow::Result<CompressProgress> {
-    // Проверяем ffmpeg заранее, чтобы не плодить сотни ошибок.
+    if !opts.compress_audio && !opts.compress_images {
+        bail!("Выберите хотя бы один тип файлов для сжатия (аудио или картинки).");
+    }
     ffmpeg_version(opts.ffmpeg_path.as_deref())?;
-    let items: Vec<AudioItem> = scan_audio(data_path)?
+    let items: Vec<MediaItem> = scan_media(data_path)?
         .into_iter()
-        .filter(|it| it.src_size >= opts.min_size_bytes)
+        .filter(|it| match it.kind {
+            MediaKind::Audio => opts.compress_audio && it.src_size >= opts.min_size_bytes,
+            MediaKind::Image => opts.compress_images && it.src_size >= opts.image_min_size_bytes,
+        })
         .collect();
 
     let mut progress = CompressProgress { total_files: items.len() as u64, ..Default::default() };
@@ -315,6 +432,7 @@ pub fn compress_audio(
     let state = Mutex::new(progress);
     let ffmpeg = opts.ffmpeg_path.unwrap_or_else(|| PathBuf::from("ffmpeg"));
     let bitrate = opts.bitrate_kbps.clamp(32, 192);
+    let webp_q = opts.webp_quality.clamp(50, 95);
     let workers = opts.concurrency.clamp(1, 8);
     let on_progress = &on_progress;
 
@@ -335,7 +453,7 @@ pub fn compress_audio(
                     p.current = Some(item.rel_url.clone());
                     on_progress(&p);
                 }
-                let res = transcode_one(ffmpeg, &item.src_path, &item.opt_path, bitrate, item.src_size);
+                let res = transcode_one(ffmpeg, item.kind, &item.src_path, &item.opt_path, bitrate, webp_q, item.src_size);
                 let mut p = state.lock().unwrap();
                 p.done_files += 1;
                 match res {
@@ -349,7 +467,7 @@ pub fn compress_audio(
                     }
                     Err(e) => {
                         p.errors += 1;
-                        log::warn!("сжатие аудио {}: {e}", item.rel_url);
+                        log::warn!("сжатие {}: {e}", item.rel_url);
                     }
                 }
                 on_progress(&p);
@@ -363,6 +481,16 @@ pub fn compress_audio(
     final_p.current = None;
     on_progress(&final_p);
     Ok(final_p)
+}
+
+/// Совместимая обёртка для сжатия (по умолчанию сжимает то, что задано в `opts`).
+pub fn compress_audio(
+    data_path: &Path,
+    opts: CompressOptions,
+    cancel: Arc<AtomicBool>,
+    on_progress: impl Fn(&CompressProgress) + Send + Sync,
+) -> anyhow::Result<CompressProgress> {
+    compress_media(data_path, opts, cancel, on_progress)
 }
 
 /// Переместить папку со сжатыми копиями (`Data/fc-media-opt`) в Корзину Windows.
@@ -384,16 +512,23 @@ mod tests {
         assert!(is_compressible_audio("modules/a/track.mp3"));
         assert!(is_compressible_audio("modules/a/SFX.WAV"));
         assert!(!is_compressible_audio("modules/a/track.ogg"));
-        assert!(!is_compressible_audio("modules/a/map.webp"));
+        assert!(is_compressible_image("worlds/w/map.png"));
+        assert!(is_compressible_image("worlds/w/bg.JPEG"));
+        assert!(!is_compressible_image("modules/a/map.webp"));
     }
 
     #[test]
     fn builds_opt_paths() {
         let data = Path::new("D:/Foundry/Data");
         assert_eq!(opt_url_path("modules/m/song.mp3"), "fc-media-opt/modules/m/song.mp3.ogg");
+        assert_eq!(opt_url_path("worlds/w/map.png"), "fc-media-opt/worlds/w/map.png.webp");
         assert_eq!(
             opt_file_path(data, "modules/m/song.mp3"),
             data.join("fc-media-opt").join("modules").join("m").join("song.mp3.ogg")
+        );
+        assert_eq!(
+            opt_file_path(data, "worlds/w/map.png"),
+            data.join("fc-media-opt").join("worlds").join("w").join("map.png.webp")
         );
     }
 }

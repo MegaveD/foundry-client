@@ -61,6 +61,7 @@ fn compress_wav_to_opus_and_manifest_links_it() {
         bitrate_kbps: 64,
         min_size_bytes: 100 * 1024,
         concurrency: 1,
+        ..CompressOptions::default()
     };
     let p1 = compress_audio(dir.path(), opts.clone(), cancel.clone(), |_| {}).unwrap();
     assert_eq!(p1.total_files, 1);
@@ -87,4 +88,81 @@ fn compress_wav_to_opus_and_manifest_links_it() {
     let p2 = compress_audio(dir.path(), opts, cancel, |_| {}).unwrap();
     assert_eq!(p2.compressed_files, 0);
     assert_eq!(p2.skipped_files, 1);
+}
+
+#[test]
+fn compress_image_to_webp_and_active_world_manifest_filter() {
+    use fc_master::assets::{build_manifest_with_options, ManifestOptions};
+    use fc_master::media::compress_media;
+
+    if ffmpeg_version(None).is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("Data");
+    let w1 = data.join("worlds").join("strahd");
+    let w2 = data.join("worlds").join("other-world");
+    let s1 = data.join("systems").join("dnd5e");
+    let s2 = data.join("systems").join("pf2e");
+    for d in [&w1, &w2, &s1, &s2] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(w1.join("world.json"), r#"{"id":"strahd","title":"Strahd","system":"dnd5e"}"#).unwrap();
+    std::fs::write(w2.join("world.json"), r#"{"id":"other-world","title":"Other","system":"pf2e"}"#).unwrap();
+    std::fs::write(w2.join("unused.webp"), b"other-world-asset").unwrap();
+    std::fs::write(s1.join("icon.webp"), b"dnd5e-asset").unwrap();
+    std::fs::write(s2.join("icon.webp"), b"pf2e-asset").unwrap();
+
+    // Генерируем тестовую шумную PNG-карту (> 250 КБ) через сам ffmpeg.
+    let png_path = w1.join("map.png");
+    let st = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:duration=0.1", "-frames:v", "1"])
+        .arg(&png_path)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let orig_size = std::fs::metadata(&png_path).unwrap().len();
+    assert!(orig_size > 50_000, "ожидали крупный PNG, получили {orig_size}");
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let opts = CompressOptions {
+        ffmpeg_path: None,
+        compress_audio: false,
+        compress_images: true,
+        webp_quality: 80,
+        image_min_size_bytes: 50_000,
+        concurrency: 1,
+        ..CompressOptions::default()
+    };
+    let p = compress_media(dir.path(), opts, cancel, |_| {}).unwrap();
+    assert_eq!(p.compressed_files, 1);
+    assert_eq!(p.errors, 0);
+    assert!(p.opt_bytes > 0 && p.opt_bytes < orig_size);
+
+    let webp_path = data.join(OPT_DIR).join("worlds/strahd/map.png.webp");
+    let webp_bytes = std::fs::read(&webp_path).unwrap();
+    assert!(webp_bytes.starts_with(b"RIFF"));
+
+    // Фильтр активного мира включает strahd + dnd5e (с opt_path на webp), но исключает other-world и pf2e.
+    let m = build_manifest_with_options(
+        dir.path(),
+        None,
+        &ManifestOptions {
+            host_id: Some("h-test".into()),
+            world_id: Some("strahd".into()),
+            active_only: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(m.host_id.as_deref(), Some("h-test"));
+    assert_eq!(m.world_id.as_deref(), Some("strahd"));
+    let paths: Vec<&str> = m.entries.iter().map(|e| e.path.as_str()).collect();
+    assert!(paths.contains(&"worlds/strahd/map.png"));
+    assert!(paths.contains(&"systems/dnd5e/icon.webp"));
+    assert!(!paths.contains(&"worlds/other-world/unused.webp"));
+    assert!(!paths.contains(&"systems/pf2e/icon.webp"));
+
+    let map_entry = m.entries.iter().find(|e| e.path == "worlds/strahd/map.png").unwrap();
+    assert!(map_entry.is_optimized());
+    assert_eq!(map_entry.opt_path.as_deref(), Some("fc-media-opt/worlds/strahd/map.png.webp"));
 }

@@ -598,6 +598,7 @@
   const sock = {
     misses: 0,
     lastAckAt: 0,
+    pingMs: null,
     forcing: false,
     probeSeq: 0,
     timer: null
@@ -611,21 +612,30 @@
   function probe(fast) {
     const socket = getSocket();
     if (!socket || sock.forcing) return;
-    if (!socket.connected) return; // штатный реконнект socket.io уже работает
+    if (!socket.connected) {
+      sock.pingMs = null;
+      updateHud();
+      return; // штатный реконнект socket.io уже работает
+    }
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     const seq = ++sock.probeSeq;
+    const sentAt = now();
     let acked = false;
     stats.socketPings++;
     socket.emit("getWorldStatus", () => {
       acked = true;
       sock.misses = 0; // даже запоздалый ответ означает, что соединение живо
       sock.lastAckAt = now();
+      sock.pingMs = Math.max(1, sock.lastAckAt - sentAt);
+      updateHud();
     });
     setTimeout(guard("ackTimeout", () => {
       if (acked || sock.forcing) return;
       if (seq !== sock.probeSeq && !fast) return; // уже была более свежая проверка
       sock.misses++;
       stats.socketMisses++;
+      sock.pingMs = null;
+      updateHud();
       log(null, `нет ответа сервера за ${config.socketAckTimeoutMs / 1000} с (${sock.misses} подряд)`);
       if (fast || sock.misses >= config.socketMaxMisses) forceReconnect("нет ack");
     }), config.socketAckTimeoutMs);
@@ -690,6 +700,147 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /*  5. Мини-панель диагностики (пинг, спасённые файлы, починка звука) */
+  /* ------------------------------------------------------------------ */
+
+  let hud = null;
+
+  function repairAudioNow() {
+    try {
+      retryState.clear();
+      ambientTrack.clear();
+      const playing = window.game?.audio?.playing;
+      if (playing?.values) {
+        for (const s of playing.values()) {
+          const ss = streamState.get(s);
+          if (ss) {
+            ss.attempts = 0;
+            ss.gaveUp = false;
+            ss.nextAt = 0;
+          }
+        }
+      }
+      audioTick();
+      if (hud?.msg) {
+        hud.msg.textContent = "Проверка звука запущена";
+        setTimeout(() => { if (hud?.msg) hud.msg.textContent = ""; }, 2500);
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  function updateHud() {
+    if (!hud) return;
+    try {
+      const socket = getSocket();
+      const connected = !!(socket && socket.connected);
+      const ms = sock.pingMs;
+      let color = "#9097a5";
+      let label = "…";
+      if (!connected || sock.forcing) {
+        color = "#e05a52";
+        label = sock.forcing ? "переподкл…" : "нет связи";
+      } else if (ms != null) {
+        label = ms + " мс";
+        color = ms < 90 ? "#5fb37a" : ms < 220 ? "#e0b84f" : "#e05a52";
+      } else {
+        color = "#5fb37a";
+        label = "онлайн";
+      }
+      hud.dot.style.background = color;
+      hud.pillText.textContent = label;
+      if (hud.open) {
+        const saved = stats.soundRecovered + stats.streamRecovered + stats.imgRecovered + stats.textureRecovered;
+        hud.info.textContent =
+          `Пинг: ${label} · Спасено: ${saved} (звук ${stats.soundRecovered + stats.streamRecovered}, картинки ${stats.imgRecovered + stats.textureRecovered})`;
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  function mountHud() {
+    if (hud || !document.body) return;
+    try {
+      const host = document.createElement("div");
+      host.id = "fc-diag-hud";
+      host.style.cssText = "position:fixed;right:320px;bottom:10px;z-index:99999;font-family:'Segoe UI',system-ui,sans-serif;user-select:none;";
+      const shadow = host.attachShadow({ mode: "open" });
+      shadow.innerHTML = `
+        <style>
+          .wrap { display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
+          .pill {
+            display:inline-flex; align-items:center; gap:6px;
+            background:rgba(21,23,28,.86); color:#e4e6eb; border:1px solid rgba(255,255,255,.14);
+            border-radius:99px; padding:4px 10px; font-size:12px; cursor:pointer;
+            backdrop-filter:blur(6px); box-shadow:0 2px 10px rgba(0,0,0,.35);
+          }
+          .pill:hover { border-color:#d08a3c; }
+          .dot { width:8px; height:8px; border-radius:50%; background:#9097a5; flex:none; }
+          .panel {
+            display:none; background:rgba(21,23,28,.94); color:#e4e6eb;
+            border:1px solid rgba(255,255,255,.16); border-radius:8px; padding:10px 12px;
+            min-width:255px; font-size:12.5px; box-shadow:0 6px 24px rgba(0,0,0,.5);
+          }
+          .panel.open { display:block; }
+          .title { font-weight:600; margin-bottom:6px; display:flex; justify-content:space-between; color:#e09b4d; }
+          .info { color:#c3c7d1; margin-bottom:8px; line-height:1.35; }
+          .btns { display:flex; gap:6px; flex-wrap:wrap; }
+          button {
+            background:#262a33; color:#e4e6eb; border:1px solid #3c4252; border-radius:5px;
+            padding:4px 8px; font:inherit; font-size:12px; cursor:pointer;
+          }
+          button:hover { border-color:#d08a3c; background:#2f3440; }
+          .msg { color:#5fb37a; font-size:11.5px; margin-top:6px; min-height:14px; }
+          .hint { color:#9097a5; font-size:11px; font-weight:400; }
+        </style>
+        <div class="wrap">
+          <div class="panel" id="p">
+            <div class="title"><span>Foundry Client</span><span class="hint">F9 — скрыть</span></div>
+            <div class="info" id="i">—</div>
+            <div class="btns">
+              <button id="b-snd" type="button">Починить звук</button>
+              <button id="b-ping" type="button">Пинг</button>
+              <button id="b-rel" type="button">Перезагрузить</button>
+            </div>
+            <div class="msg" id="m"></div>
+          </div>
+          <div class="pill" id="pill" title="Диагностика Foundry Client (F9)">
+            <span class="dot" id="d"></span><span id="pt">…</span>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(host);
+      const panel = shadow.getElementById("p");
+      const pill = shadow.getElementById("pill");
+      hud = {
+        host,
+        panel,
+        dot: shadow.getElementById("d"),
+        pillText: shadow.getElementById("pt"),
+        info: shadow.getElementById("i"),
+        msg: shadow.getElementById("m"),
+        open: false,
+        hidden: false
+      };
+      const togglePanel = () => {
+        hud.open = !hud.open;
+        hud.panel.classList.toggle("open", hud.open);
+        updateHud();
+      };
+      pill.addEventListener("click", togglePanel);
+      shadow.getElementById("b-snd").addEventListener("click", repairAudioNow);
+      shadow.getElementById("b-ping").addEventListener("click", () => { probe(false); });
+      shadow.getElementById("b-rel").addEventListener("click", () => { location.reload(); });
+      window.addEventListener("keydown", (ev) => {
+        if (ev.key === "F9" && !ev.ctrlKey && !ev.altKey && !ev.shiftKey) {
+          ev.preventDefault();
+          hud.hidden = !hud.hidden;
+          hud.host.style.display = hud.hidden ? "none" : "";
+        }
+      });
+      updateHud();
+    } catch (e) { /* ignore */ }
+  }
+
+  /* ------------------------------------------------------------------ */
   /*  Запуск                                                            */
   /* ------------------------------------------------------------------ */
 
@@ -698,6 +849,9 @@
     if (window.game?.view !== "game") return;
     if (!audioTimer) audioTimer = setInterval(audioTick, config.audioTickMs);
     startSocketWatchdog();
+    mountHud();
+    setTimeout(guard("firstProbe", () => probe(false)), 2000);
+    setInterval(updateHud, 4000);
     log("ready", "исправления активны");
   });
 
@@ -724,6 +878,7 @@
       config,
       // ручные проверки из консоли
       checkAudio: () => audioTick(),
+      repairAudio: () => repairAudioNow(),
       probeSocket: () => probe(false),
       _internals: { stripRetry, withRetry, retryState, forceReconnect }
     };

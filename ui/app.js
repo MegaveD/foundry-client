@@ -75,6 +75,7 @@ const S = {
   config: null,
   status: { game_server: null, proxies: [], prefetching: [] },
   foundry: { running: false, stopping: false, pid: null, port: 0 },
+  tunnel: { running: false, kind: 'tuna', pid: null, public_url: null },
   modules: [],
   updates: {},
   modulesBusy: false,
@@ -225,13 +226,23 @@ $('modal').addEventListener('keydown', (e) => {
 $('modal-ok').addEventListener('click', async () => {
   const name = $('srv-in-name').value;
   const invite_url = $('srv-in-url').value;
+  const btn = $('modal-ok');
+  btn.disabled = true;
   try {
-    if (S.editingId) await call('update_server', { id: S.editingId, name, inviteUrl: invite_url });
-    else await call('add_server', { name, inviteUrl: invite_url });
+    if (S.editingId) {
+      await call('update_server', { id: S.editingId, name, inviteUrl: invite_url });
+    } else {
+      const res = await call('add_server', { name, inviteUrl: invite_url });
+      if (res?.updated_existing) {
+        toast(`Ссылка обновлена для «${res.entry.name}» — кеш сохранён!`);
+      }
+    }
     show($('modal'), false);
     await loadConfig();
     refreshCache();
-  } catch { /* ошибка уже показана */ }
+  } catch { /* ошибка уже показана */ } finally {
+    btn.disabled = false;
+  }
 });
 
 $('btn-remove-server').addEventListener('click', async () => {
@@ -374,9 +385,18 @@ function masterForm() {
     port: Math.min(65535, Math.max(1, parseInt($('m-port').value, 10) || 30000)),
     world: $('m-world').value,
     share_manifest: $('m-share').checked,
+    active_world_only: $('m-active-only').checked,
+    host_id: S.config?.master?.host_id || '',
     public_invite_url: $('m-public-url').value.trim(),
     ffmpeg_path: $('m-ffmpeg').value.trim(),
+    compress_audio: $('m-comp-audio').checked,
+    compress_images: $('m-comp-images').checked,
     audio_bitrate_kbps: Math.min(192, Math.max(32, parseInt($('m-bitrate').value, 10) || 96)),
+    webp_quality: Math.min(95, Math.max(50, parseInt($('m-webp-q').value, 10) || 82)),
+    tunnel_kind: $('m-tunnel-kind').value || 'tuna',
+    tunnel_path: $('m-tunnel-path').value.trim(),
+    auto_tunnel: $('m-auto-tunnel').checked,
+    auto_backup: $('m-auto-backup').checked,
   };
 }
 
@@ -386,9 +406,17 @@ function fillMaster(m) {
   $('m-node').value = m.node_path || '';
   $('m-port').value = m.port || 30000;
   $('m-share').checked = m.share_manifest !== false;
+  $('m-active-only').checked = m.active_world_only !== false;
+  $('m-auto-backup').checked = !!m.auto_backup;
   $('m-public-url').value = m.public_invite_url || '';
   $('m-ffmpeg').value = m.ffmpeg_path || '';
+  $('m-comp-audio').checked = m.compress_audio !== false;
+  $('m-comp-images').checked = m.compress_images !== false;
   $('m-bitrate').value = String(m.audio_bitrate_kbps || 96);
+  $('m-webp-q').value = String(m.webp_quality || 82);
+  $('m-tunnel-kind').value = m.tunnel_kind === 'cloudflared' ? 'cloudflared' : 'tuna';
+  $('m-tunnel-path').value = m.tunnel_path || '';
+  $('m-auto-tunnel').checked = !!m.auto_tunnel;
   checkPublicUrl();
   setWorldOptions([], m.world);
 }
@@ -412,24 +440,55 @@ function saveMasterSoon() {
   }, 400);
 }
 
-['m-install', 'm-data', 'm-node', 'm-port', 'm-ffmpeg'].forEach((id) => $(id).addEventListener('input', saveMasterSoon));
+['m-install', 'm-data', 'm-node', 'm-port', 'm-ffmpeg', 'm-tunnel-path'].forEach((id) => $(id).addEventListener('input', saveMasterSoon));
 $('m-public-url').addEventListener('input', () => { checkPublicUrl(); saveMasterSoon(); });
-['m-world', 'm-share', 'm-bitrate'].forEach((id) => $(id).addEventListener('change', saveMasterSoon));
+['m-world', 'm-share', 'm-active-only', 'm-auto-backup', 'm-comp-audio', 'm-comp-images', 'm-bitrate', 'm-webp-q', 'm-tunnel-kind', 'm-auto-tunnel'].forEach((id) =>
+  $(id).addEventListener('change', saveMasterSoon)
+);
 $('m-data').addEventListener('change', () => { loadWorlds(true); loadMediaStats(); });
 $('m-node').addEventListener('change', checkNode);
 $('m-ffmpeg').addEventListener('change', checkFfmpeg);
+
+async function detectMasterPaths(loud) {
+  try {
+    const d = await invoke('detect_master_paths');
+    let changed = false;
+    if (d.install_dir && (!$('m-install').value.trim() || loud)) {
+      $('m-install').value = d.install_dir;
+      changed = true;
+    }
+    if (d.data_path && (!$('m-data').value.trim() || loud)) {
+      $('m-data').value = d.data_path;
+      changed = true;
+    }
+    if (changed) {
+      saveMasterSoon();
+      loadWorlds(false);
+      loadMediaStats();
+      if (loud) toast('Папки Foundry найдены');
+    } else if (loud) {
+      toast('Стандартная установка Foundry не найдена — укажите папки вручную', true);
+    }
+  } catch (e) {
+    if (loud) toast(String(e), true);
+  }
+}
+$('btn-detect-paths').addEventListener('click', () => detectMasterPaths(true));
 
 document.querySelectorAll('[data-browse]').forEach((b) =>
   b.addEventListener('click', async () => {
     const target = $(b.dataset.browse);
     const isNode = b.dataset.browse === 'm-node';
     const isFfmpeg = b.dataset.browse === 'm-ffmpeg';
+    const isTunnel = b.dataset.browse === 'm-tunnel-path';
     const picked = await dialog.open(
       isNode
         ? { title: 'Выберите node.exe', multiple: false, directory: false, filters: [{ name: 'node.exe', extensions: ['exe'] }] }
         : isFfmpeg
           ? { title: 'Выберите ffmpeg.exe', multiple: false, directory: false, filters: [{ name: 'ffmpeg.exe', extensions: ['exe'] }] }
-          : { title: b.dataset.browse === 'm-install' ? 'Папка установки Foundry' : 'Папка данных Foundry', multiple: false, directory: true, defaultPath: target.value || undefined }
+          : isTunnel
+            ? { title: 'Выберите tuna.exe или cloudflared.exe', multiple: false, directory: false, filters: [{ name: 'Исполняемый файл', extensions: ['exe'] }] }
+            : { title: b.dataset.browse === 'm-install' ? 'Папка установки Foundry' : 'Папка данных Foundry', multiple: false, directory: true, defaultPath: target.value || undefined }
     );
     if (!picked) return;
     target.value = typeof picked === 'string' ? picked : picked.path || String(picked);
@@ -470,6 +529,25 @@ async function loadWorlds(loud) {
   }
 }
 $('btn-worlds').addEventListener('click', () => loadWorlds(true));
+
+$('btn-backup').addEventListener('click', async () => {
+  const w = $('m-world').value;
+  if (!w) { toast('Сначала выберите мир в списке', true); return; }
+  const b = $('btn-backup');
+  b.disabled = true;
+  b.textContent = 'Архивация…';
+  try {
+    clearTimeout(saveTimer);
+    await invoke('save_master_settings', { settings: masterForm() });
+    const info = await invoke('backup_world_now', { world: w });
+    toast(`Бэкап готов: ${info.file_name} (${size(info.bytes)}, ${num(info.files)} файлов)`);
+  } catch (e) {
+    toast(String(e), true);
+  } finally {
+    b.disabled = false;
+    b.textContent = 'Бэкап мира';
+  }
+});
 
 function showMasterError(text) {
   $('master-error').textContent = text || '';
@@ -602,11 +680,11 @@ async function loadMediaStats() {
   try {
     const st = await invoke('media_stats', { dataPath: dp });
     if (!st.source_files) {
-      elStats.textContent = 'mp3/wav не найдено';
+      elStats.textContent = 'mp3/wav/png/jpg не найдено';
     } else {
       const saved = Math.max(0, st.optimized_orig_bytes - st.optimized_bytes);
       elStats.textContent =
-        `mp3/wav: ${num(st.compressible_files)} (${size(st.compressible_bytes)}) · сжато: ${num(st.optimized_files)}`
+        `аудио: ${num(st.audio_compressible_files)} (${size(st.audio_compressible_bytes)}), картинки: ${num(st.image_compressible_files)} (${size(st.image_compressible_bytes)}) · сжато: ${num(st.optimized_files)}`
         + (saved > 0 ? ` · экономия ${size(saved)}` : '');
     }
   } catch {
@@ -620,6 +698,9 @@ function setMediaBusy(busy) {
   $('btn-media-clear').disabled = busy;
   $('m-ffmpeg').disabled = busy;
   $('m-bitrate').disabled = busy;
+  $('m-webp-q').disabled = busy;
+  $('m-comp-audio').disabled = busy;
+  $('m-comp-images').disabled = busy;
   show($('btn-media-cancel'), busy);
 }
 
@@ -749,6 +830,56 @@ listen('update-progress', (e) => {
   const { done, total } = e.payload;
   const btn = $('btn-upd-install');
   btn.textContent = total ? `Загрузка ${Math.min(100, Math.round((done / total) * 100))}%…` : `Загрузка ${mb(done)} МБ…`;
+});
+
+// --- Встроенный туннель (Tuna / Cloudflare) ---
+
+function renderTunnel() {
+  const t = S.tunnel;
+  show($('btn-tunnel-start'), !t.running);
+  show($('btn-tunnel-stop'), t.running);
+  $('m-tunnel-kind').disabled = t.running;
+  $('m-tunnel-path').disabled = t.running;
+  const st = $('tunnel-status');
+  st.textContent = t.running ? (t.public_url ? `Активен (PID ${t.pid})` : 'Запускается…') : 'Остановлен';
+  st.classList.toggle('ok', t.running && !!t.public_url);
+}
+
+async function pollTunnel() {
+  try {
+    S.tunnel = await invoke('tunnel_status');
+    renderTunnel();
+  } catch { /* ignore */ }
+}
+
+$('btn-tunnel-start').addEventListener('click', async () => {
+  const b = $('btn-tunnel-start');
+  b.disabled = true;
+  try {
+    clearTimeout(saveTimer);
+    await invoke('start_tunnel', { settings: masterForm() });
+    toast('Туннель запускается, ждём ссылку…');
+    await pollTunnel();
+  } catch (e) {
+    toast(String(e), true);
+  } finally {
+    b.disabled = false;
+  }
+});
+
+$('btn-tunnel-stop').addEventListener('click', async () => {
+  try { await call('stop_tunnel'); } catch { /* показано */ }
+  await pollTunnel();
+});
+
+listen('tunnel-url', (e) => {
+  const url = String(e.payload || '');
+  if (!url) return;
+  $('m-public-url').value = url;
+  if (S.config?.master) S.config.master.public_invite_url = url;
+  checkPublicUrl();
+  toast('Ссылка туннеля готова: ' + url);
+  pollTunnel();
 });
 
 // --- Адреса для игроков ---
@@ -1007,10 +1138,12 @@ async function init() {
   }
   $('pf-limit').value = S.config.prefetch_limit_mbps || 0;
   fillMaster(S.config.master);
+  if (!S.config.master.install_dir || !S.config.master.data_path) detectMasterPaths(false);
   try { logLines = await invoke('get_foundry_log'); renderLog(); } catch { /* ignore */ }
   refreshCache();
   pollPlayer();
   pollFoundry();
+  pollTunnel();
   loadWorlds(false);
   loadAddresses();
   loadMediaStats();
@@ -1020,6 +1153,7 @@ async function init() {
 
   setInterval(pollPlayer, 2000);
   setInterval(pollFoundry, 2000);
+  setInterval(pollTunnel, 3000);
   setInterval(() => { if (selected() && isConnected(selected().id)) refreshCache(); }, 10000);
 }
 

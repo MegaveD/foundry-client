@@ -44,20 +44,66 @@ fn clean_name(name: &str, invite: &Invite) -> String {
     }
 }
 
+/// Результат умного добавления/обновления сервера.
+#[derive(Debug, Clone, Serialize)]
+pub struct SmartServerResult {
+    pub entry: ServerEntry,
+    /// `true`, если по `host_id` найден существующий сервер и его ссылка обновлена без потери кеша.
+    pub updated_existing: bool,
+}
+
 #[tauri::command]
-pub fn add_server(state: State<'_, AppState>, name: String, invite_url: String) -> Result<ServerEntry, String> {
+pub async fn add_server(state: State<'_, AppState>, name: String, invite_url: String) -> Result<SmartServerResult, String> {
     let invite = parse_invite(&invite_url)?;
-    state.update_config(|cfg| {
+    // Быстро пробуем прочитать манифест хоста (до 4 с), чтобы узнать host_id/world_id.
+    let probed = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        fc_proxy::probe_manifest(&invite.origin),
+    )
+    .await
+    .ok()
+    .and_then(|r| r.ok())
+    .flatten();
+    let host_id = probed.as_ref().and_then(|m| m.host_id.clone());
+    let world_id = probed.as_ref().and_then(|m| m.world_id.clone());
+
+    // Проверяем, не совпадает ли host_id с уже добавленным сервером (например, сменилась ссылка Tuna).
+    let matched_id = {
+        let cfg = state.config();
+        config::find_matching_server(&cfg.servers, host_id.as_deref(), world_id.as_deref()).map(|s| s.id.clone())
+    };
+    if let Some(mid) = matched_id {
+        if !is_connected(&state, &mid).await && !is_prefetching(&state, &mid) {
+            let entry = state.update_config(|cfg| {
+                let s = cfg.servers.iter_mut().find(|s| s.id == mid).ok_or("Сервер не найден")?;
+                s.invite_url = invite_url.trim().to_string();
+                if !name.trim().is_empty() {
+                    s.name = clean_name(&name, &invite);
+                }
+                if world_id.is_some() {
+                    s.world_id = world_id.clone();
+                }
+                cfg.selected_server = Some(s.id.clone());
+                Ok(s.clone())
+            })?;
+            return Ok(SmartServerResult { entry, updated_existing: true });
+        }
+    }
+
+    let entry = state.update_config(|cfg| {
         let entry = ServerEntry {
             id: config::new_id(),
             name: clean_name(&name, &invite),
             invite_url: invite_url.trim().to_string(),
             proxy_port: cfg.next_proxy_port(),
+            host_id,
+            world_id,
         };
         cfg.servers.push(entry.clone());
         cfg.selected_server = Some(entry.id.clone());
         Ok(entry)
-    })
+    })?;
+    Ok(SmartServerResult { entry, updated_existing: false })
 }
 
 /// Сервер подключён (запущен прокси или открыто окно игры).
@@ -166,8 +212,10 @@ pub async fn connect(app: AppHandle, state: State<'_, AppState>, id: String) -> 
             p.local_origin()
         } else {
             let cache = config::cache_dir(&state.cache_root, &id);
+            let local_host = config::server_local_host(&server.id);
             let mut cfg = ProxyConfig::new(invite.origin.clone(), cache.clone());
             cfg.listen_port = server.proxy_port;
+            cfg.local_host = Some(local_host.clone());
             let handle = match fc_proxy::start_proxy(cfg).await {
                 Ok(h) => h,
                 Err(first) => {
@@ -175,6 +223,7 @@ pub async fn connect(app: AppHandle, state: State<'_, AppState>, id: String) -> 
                     log::warn!("порт {} занят: {first:#}", server.proxy_port);
                     let mut cfg = ProxyConfig::new(invite.origin.clone(), cache);
                     cfg.listen_port = 0;
+                    cfg.local_host = Some(local_host);
                     fc_proxy::start_proxy(cfg).await.map_err(|e| format!("Не удалось запустить локальный прокси: {}", err_text(e)))?
                 }
             };
@@ -183,6 +232,35 @@ pub async fn connect(app: AppHandle, state: State<'_, AppState>, id: String) -> 
             origin
         }
     };
+
+    // Если у сервера ещё нет host_id — тихо подхватываем из манифеста в фоне для будущей смены ссылок Tuna.
+    if server.host_id.is_none() {
+        let origin_for_probe = invite.origin.clone();
+        let sid = id.clone();
+        let app_probe = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let Ok(Ok(Some(m))) =
+                tokio::time::timeout(std::time::Duration::from_secs(4), fc_proxy::probe_manifest(&origin_for_probe)).await
+            else {
+                return;
+            };
+            if m.host_id.is_none() && m.world_id.is_none() {
+                return;
+            }
+            let st = app_probe.state::<AppState>();
+            let _ = st.update_config(|cfg| {
+                if let Some(s) = cfg.servers.iter_mut().find(|s| s.id == sid) {
+                    if s.host_id.is_none() {
+                        s.host_id = m.host_id;
+                    }
+                    if s.world_id.is_none() {
+                        s.world_id = m.world_id;
+                    }
+                }
+                Ok(())
+            });
+        });
+    }
 
     let url = Url::parse(&format!("{local_origin}{}", invite.path)).map_err(|e| format!("Неверный адрес страницы игры: {e}"))?;
     let local = Url::parse(&local_origin).map_err(|e| format!("Неверный адрес прокси: {e}"))?;

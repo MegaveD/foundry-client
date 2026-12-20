@@ -11,7 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, bail, Context};
 use fc_proxy::manifest::{is_static_path, AssetEntry, AssetManifest, MANIFEST_FILE, MANIFEST_VERSION};
 
-use crate::media::{fresh_opt_meta, is_compressible_audio, opt_file_path, opt_url_path, OPT_DIR};
+use crate::foundry::{json_str, read_json_file};
+use crate::media::{fresh_opt_meta, media_kind, opt_file_path, opt_url_path, OPT_DIR};
 use crate::modules::DISABLED_DIR;
 
 /// Время изменения в мс точно так же, как его считает Node (`mtime.getTime()`):
@@ -39,9 +40,30 @@ fn has_hidden_attr(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
+/// Дополнительные параметры построения манифеста.
+#[derive(Debug, Clone, Default)]
+pub struct ManifestOptions {
+    /// Постоянный анонимный ID мастера/хоста (для привязки кеша при смене Tuna-ссылки).
+    pub host_id: Option<String>,
+    /// Выбранный мир (id папки в Data/worlds).
+    pub world_id: Option<String>,
+    /// Включать только выбранный мир, его систему и включённые модули (пропускать остальные миры и системы).
+    pub active_only: bool,
+}
+
+struct DataFilter {
+    world_id: Option<String>,
+    system_id: Option<String>,
+}
+
 /// Добавить статические файлы из `root` в `out` (уже имеющиеся пути не трогать).
 /// `is_data` — корень Data: там пропускаются служебные папки приложения.
-fn collect(root: &Path, is_data: bool, out: &mut HashMap<String, AssetEntry>) -> anyhow::Result<()> {
+fn collect(
+    root: &Path,
+    is_data: bool,
+    filter: Option<&DataFilter>,
+    out: &mut HashMap<String, AssetEntry>,
+) -> anyhow::Result<()> {
     let walker = walkdir::WalkDir::new(root).follow_links(true).into_iter().filter_entry(|e| {
         if e.depth() == 0 {
             return true;
@@ -54,6 +76,25 @@ fn collect(root: &Path, is_data: bool, out: &mut HashMap<String, AssetEntry>) ->
         }
         if is_data && e.depth() == 1 && (name.eq_ignore_ascii_case(DISABLED_DIR) || name.eq_ignore_ascii_case(OPT_DIR)) {
             return false;
+        }
+        if is_data && e.depth() == 2 {
+            if let Some(f) = filter {
+                if let Some(parent) = e.path().parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()) {
+                    if parent.eq_ignore_ascii_case("worlds") {
+                        if let Some(wid) = &f.world_id {
+                            if !name.eq_ignore_ascii_case(wid) {
+                                return false;
+                            }
+                        }
+                    } else if parent.eq_ignore_ascii_case("systems") {
+                        if let Some(sys) = &f.system_id {
+                            if !name.eq_ignore_ascii_case(sys) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
         }
         true
     });
@@ -93,7 +134,7 @@ fn collect(root: &Path, is_data: bool, out: &mut HashMap<String, AssetEntry>) ->
             continue;
         }
         let mtime_ms = meta.modified().map(mtime_ms).unwrap_or(0);
-        let (opt_path, opt_size, opt_mtime_ms) = if is_data && is_compressible_audio(&path) {
+        let (opt_path, opt_size, opt_mtime_ms) = if is_data && media_kind(&path).is_some() {
             let opt_disk = opt_file_path(root, &path);
             match fresh_opt_meta(&opt_disk, meta.len(), mtime_ms) {
                 Some((sz, mt)) => (Some(opt_url_path(&path)), Some(sz), Some(mt)),
@@ -110,32 +151,65 @@ fn collect(root: &Path, is_data: bool, out: &mut HashMap<String, AssetEntry>) ->
     Ok(())
 }
 
-/// Построить манифест. `public_dir` — `resources/app/public` (может быть None).
-/// Если один URL-путь есть и в Data, и в public, брать public (так ищет express:
-/// public подключён раньше Data). Пути — с «/», без %-кодирования.
+/// Построить манифест (все файлы в Data и public).
 pub fn build_manifest(data_path: &Path, public_dir: Option<&Path>) -> anyhow::Result<AssetManifest> {
+    build_manifest_with_options(data_path, public_dir, &ManifestOptions::default())
+}
+
+/// Построить манифест с фильтрацией активного мира и метаданными хоста.
+pub fn build_manifest_with_options(
+    data_path: &Path,
+    public_dir: Option<&Path>,
+    opts: &ManifestOptions,
+) -> anyhow::Result<AssetManifest> {
     let data = data_path.join("Data");
     if !data.is_dir() {
         bail!("В папке данных «{}» нет папки Data.", data_path.display());
     }
+    let filter = if opts.active_only {
+        opts.world_id.as_deref().filter(|w| !w.trim().is_empty()).map(|wid| {
+            let sys = read_json_file(&data.join("worlds").join(wid).join("world.json"))
+                .ok()
+                .and_then(|j| json_str(&j, "system"))
+                .filter(|s| !s.trim().is_empty());
+            DataFilter { world_id: Some(wid.to_string()), system_id: sys }
+        })
+    } else {
+        None
+    };
+
     let mut map = HashMap::new();
     if let Some(p) = public_dir {
         if p.is_dir() {
-            collect(p, false, &mut map)?;
+            collect(p, false, None, &mut map)?;
         } else {
             log::warn!("папка public не найдена: {}", p.display());
         }
     }
-    collect(&data, true, &mut map)?;
+    collect(&data, true, filter.as_ref(), &mut map)?;
     let mut entries: Vec<AssetEntry> = map.into_values().collect();
     entries.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(AssetManifest { version: MANIFEST_VERSION, generated_ms: mtime_ms(SystemTime::now()), entries })
+    Ok(AssetManifest {
+        version: MANIFEST_VERSION,
+        generated_ms: mtime_ms(SystemTime::now()),
+        host_id: opts.host_id.clone().filter(|s| !s.trim().is_empty()),
+        world_id: opts.world_id.clone().filter(|s| !s.trim().is_empty()),
+        entries,
+    })
 }
 
-/// Построить и записать `<data>/Data/fc-asset-manifest.json` (атомарно, через
-/// временный файл). Вернуть манифест.
+/// Построить и записать `<data>/Data/fc-asset-manifest.json` (атомарно).
 pub fn write_manifest(data_path: &Path, public_dir: Option<&Path>) -> anyhow::Result<AssetManifest> {
-    let manifest = build_manifest(data_path, public_dir)?;
+    write_manifest_with_options(data_path, public_dir, &ManifestOptions::default())
+}
+
+/// Построить и записать `<data>/Data/fc-asset-manifest.json` с параметрами фильтрации.
+pub fn write_manifest_with_options(
+    data_path: &Path,
+    public_dir: Option<&Path>,
+    opts: &ManifestOptions,
+) -> anyhow::Result<AssetManifest> {
+    let manifest = build_manifest_with_options(data_path, public_dir, opts)?;
     let data = data_path.join("Data");
     let dest = data.join(MANIFEST_FILE);
     let tmp = data.join(format!(".{MANIFEST_FILE}.{}.tmp", std::process::id()));

@@ -7,6 +7,8 @@
 //! согласования с оркестратором.
 
 pub mod assets;
+pub mod backup;
 pub mod foundry;
 pub mod media;
 pub mod modules;
+pub mod tunnel;

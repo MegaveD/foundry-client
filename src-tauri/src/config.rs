@@ -20,6 +20,12 @@ pub struct ServerEntry {
     /// Постоянный порт локального прокси (0 — выбрать любой свободный).
     #[serde(default)]
     pub proxy_port: u16,
+    /// Постоянный ID хоста мастера (из `fc-asset-manifest.json`), чтобы при смене ссылки Tuna сохранять кеш.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    /// ID мира (из `fc-asset-manifest.json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 /// Настройки режима мастера.
@@ -35,12 +41,30 @@ pub struct MasterSettings {
     pub world: String,
     /// Раздавать игрокам манифест ассетов для предзагрузки.
     pub share_manifest: bool,
+    /// Включать в манифест только выбранный мир и его систему (пропускать остальные миры).
+    pub active_world_only: bool,
+    /// Постоянный анонимный ID хоста мастера (генерируется автоматически).
+    pub host_id: String,
     /// Ручная ссылка для игроков (Tuna, белый IP и т. п.); пусто — не задана.
     pub public_invite_url: String,
-    /// Путь к ffmpeg.exe для сжатия аудио; пусто — искать в PATH.
+    /// Путь к ffmpeg.exe для сжатия медиа; пусто — искать в PATH.
     pub ffmpeg_path: String,
+    /// Сжимать аудио (mp3/wav → ogg/opus).
+    pub compress_audio: bool,
+    /// Сжимать картинки (png/jpg → webp).
+    pub compress_images: bool,
     /// Битрейт Opus при сжатии аудио (кбит/с).
     pub audio_bitrate_kbps: u32,
+    /// Качество WebP при сжатии картинок (50–95).
+    pub webp_quality: u8,
+    /// Тип встроенного туннеля: `tuna` или `cloudflared`.
+    pub tunnel_kind: String,
+    /// Путь к tuna.exe / cloudflared.exe; пусто — искать в PATH.
+    pub tunnel_path: String,
+    /// Автоматически поднимать туннель вместе с сервером Foundry.
+    pub auto_tunnel: bool,
+    /// Делать авто-бэкап выбранного мира перед запуском Foundry.
+    pub auto_backup: bool,
 }
 
 impl Default for MasterSettings {
@@ -52,9 +76,18 @@ impl Default for MasterSettings {
             port: DEFAULT_FOUNDRY_PORT,
             world: String::new(),
             share_manifest: true,
+            active_world_only: true,
+            host_id: String::new(),
             public_invite_url: String::new(),
             ffmpeg_path: String::new(),
+            compress_audio: true,
+            compress_images: true,
             audio_bitrate_kbps: fc_master::media::DEFAULT_BITRATE_KBPS,
+            webp_quality: fc_master::media::DEFAULT_WEBP_QUALITY,
+            tunnel_kind: "tuna".into(),
+            tunnel_path: String::new(),
+            auto_tunnel: false,
+            auto_backup: false,
         }
     }
 }
@@ -123,11 +156,21 @@ impl AppConfig {
             self.master.port = DEFAULT_FOUNDRY_PORT;
         }
         self.master.public_invite_url = self.master.public_invite_url.trim().to_string();
+        if self.master.host_id.trim().is_empty() {
+            self.master.host_id = format!("h{}", new_id().trim_start_matches('s'));
+        }
         if self.master.audio_bitrate_kbps == 0 {
             self.master.audio_bitrate_kbps = fc_master::media::DEFAULT_BITRATE_KBPS;
         } else {
             self.master.audio_bitrate_kbps = self.master.audio_bitrate_kbps.clamp(32, 192);
         }
+        if self.master.webp_quality == 0 {
+            self.master.webp_quality = fc_master::media::DEFAULT_WEBP_QUALITY;
+        } else {
+            self.master.webp_quality = self.master.webp_quality.clamp(50, 95);
+        }
+        let tk = self.master.tunnel_kind.trim().to_ascii_lowercase();
+        self.master.tunnel_kind = if tk == "cloudflared" { "cloudflared".into() } else { "tuna".into() };
         self.update_repo = self.update_repo.trim().to_string();
         if !self.prefetch_limit_mbps.is_finite() || self.prefetch_limit_mbps < 0.0 {
             self.prefetch_limit_mbps = 0.0;
@@ -284,6 +327,38 @@ pub fn cache_dir(cache_root: &Path, server_id: &str) -> PathBuf {
     cache_root.join(if safe.is_empty() { "default".to_string() } else { safe })
 }
 
+/// Уникальный поддомен `*.localhost` для сервера — изолирует cookie и localStorage в WebView2.
+pub fn server_local_host(server_id: &str) -> String {
+    let safe: String = server_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if safe.is_empty() {
+        "server.localhost".into()
+    } else {
+        format!("{safe}.localhost")
+    }
+}
+
+/// Найти существующий сервер по `host_id` (и опционально `world_id`) для обновления ссылки Tuna без потери кеша.
+pub fn find_matching_server<'a>(
+    servers: &'a [ServerEntry],
+    host_id: Option<&str>,
+    world_id: Option<&str>,
+) -> Option<&'a ServerEntry> {
+    let hid = host_id.map(str::trim).filter(|s| !s.is_empty())?;
+    if let Some(wid) = world_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(exact) = servers
+            .iter()
+            .find(|s| s.host_id.as_deref() == Some(hid) && s.world_id.as_deref() == Some(wid))
+        {
+            return Some(exact);
+        }
+    }
+    servers.iter().find(|s| s.host_id.as_deref() == Some(hid))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,8 +450,22 @@ mod tests {
         assert_eq!(cfg.prefetch_limit_mbps, 0.0);
 
         let mut cfg = AppConfig::default();
-        cfg.servers.push(ServerEntry { id: "a".into(), name: "Стол".into(), invite_url: "1.2.3.4".into(), proxy_port: 0 });
-        cfg.servers.push(ServerEntry { id: "b".into(), name: "Второй".into(), invite_url: "1.2.3.5".into(), proxy_port: 0 });
+        cfg.servers.push(ServerEntry {
+            id: "a".into(),
+            name: "Стол".into(),
+            invite_url: "1.2.3.4".into(),
+            proxy_port: 0,
+            host_id: None,
+            world_id: None,
+        });
+        cfg.servers.push(ServerEntry {
+            id: "b".into(),
+            name: "Второй".into(),
+            invite_url: "1.2.3.5".into(),
+            proxy_port: 0,
+            host_id: Some("h123".into()),
+            world_id: Some("strahd".into()),
+        });
         cfg.master.public_invite_url = "  https://demo.a.tuna.free/join \n".into();
         cfg.normalize();
         assert_eq!(cfg.master.public_invite_url, "https://demo.a.tuna.free/join");
@@ -401,9 +490,27 @@ mod tests {
         // Испорченный файл — по умолчанию и копия .bak.
         std::fs::write(&path, "{не json").unwrap();
         let broken = AppConfig::load(&path);
-        assert_eq!(broken, AppConfig::default());
+        assert_eq!(broken.master.port, 30000);
+        assert!(broken.servers.is_empty());
         assert!(path.with_extension("json.bak").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn localhost_and_host_matching() {
+        assert_eq!(server_local_host("s1a2B"), "s1a2b.localhost");
+        assert_eq!(server_local_host("../"), "server.localhost");
+        let list = vec![ServerEntry {
+            id: "s1".into(),
+            name: "Стол".into(),
+            invite_url: "https://old.a.tuna.free/join".into(),
+            proxy_port: 41230,
+            host_id: Some("h99".into()),
+            world_id: Some("cos".into()),
+        }];
+        assert_eq!(find_matching_server(&list, Some("h99"), Some("cos")).map(|s| s.id.as_str()), Some("s1"));
+        assert_eq!(find_matching_server(&list, Some("h99"), None).map(|s| s.id.as_str()), Some("s1"));
+        assert!(find_matching_server(&list, Some("other"), Some("cos")).is_none());
     }
 
     #[test]

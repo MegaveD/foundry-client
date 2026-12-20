@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use fc_master::foundry::FoundryProcess;
+use fc_master::tunnel::TunnelProcess;
 use fc_proxy::ProxyHandle;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -30,6 +31,8 @@ pub struct AppState {
     pub prefetch: Mutex<HashMap<String, CancellationToken>>,
     /// Запущенный сервер Foundry мастера.
     pub foundry: Mutex<Option<FoundryProcess>>,
+    /// Запущенный встроенный туннель (Tuna / Cloudflare).
+    pub tunnel: Mutex<Option<TunnelProcess>>,
     /// Сервер Foundry сейчас останавливается.
     pub foundry_stopping: AtomicBool,
     pub foundry_port: Mutex<u16>,
@@ -37,9 +40,11 @@ pub struct AppState {
     /// Идёт установка/обновление/импорт модулей.
     pub modules_busy: AtomicBool,
     pub manifest_busy: AtomicBool,
-    /// Идёт сжатие аудио (mp3/wav → ogg/opus).
+    /// Идёт сжатие медиа (аудио/картинки).
     pub media_busy: AtomicBool,
     pub media_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// Идёт резервное копирование мира.
+    pub backup_busy: AtomicBool,
     /// Идёт загрузка/установка обновления приложения.
     pub update_busy: AtomicBool,
     /// Приложение уже закрывается (не спрашивать второй раз).
@@ -56,6 +61,7 @@ impl AppState {
             game_server: Mutex::new(None),
             prefetch: Mutex::new(HashMap::new()),
             foundry: Mutex::new(None),
+            tunnel: Mutex::new(None),
             foundry_stopping: AtomicBool::new(false),
             foundry_port: Mutex::new(0),
             log: Mutex::new(VecDeque::new()),
@@ -63,6 +69,7 @@ impl AppState {
             manifest_busy: AtomicBool::new(false),
             media_busy: AtomicBool::new(false),
             media_cancel: Mutex::new(None),
+            backup_busy: AtomicBool::new(false),
             update_busy: AtomicBool::new(false),
             exiting: AtomicBool::new(false),
         }

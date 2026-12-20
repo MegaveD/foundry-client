@@ -27,6 +27,9 @@ pub struct ProxyConfig {
     pub cache_dir: PathBuf,
     /// Порт на 127.0.0.1; 0 — выбрать свободный автоматически.
     pub listen_port: u16,
+    /// Локальное имя хоста для origin (например `s1a.localhost` для изоляции cookie между серверами);
+    /// `None` — `127.0.0.1`. TCP всё равно слушается на `127.0.0.1`.
+    pub local_host: Option<String>,
     /// Сколько секунд после успешной проверки файл считается свежим без
     /// повторного запроса к хосту (по умолчанию 30).
     pub revalidate_after_secs: u64,
@@ -34,7 +37,13 @@ pub struct ProxyConfig {
 
 impl ProxyConfig {
     pub fn new(upstream: impl Into<String>, cache_dir: impl Into<PathBuf>) -> Self {
-        Self { upstream: upstream.into(), cache_dir: cache_dir.into(), listen_port: 0, revalidate_after_secs: 30 }
+        Self {
+            upstream: upstream.into(),
+            cache_dir: cache_dir.into(),
+            listen_port: 0,
+            local_host: None,
+            revalidate_after_secs: 30,
+        }
     }
 }
 
@@ -85,6 +94,13 @@ impl ProxyHandle {
 pub async fn start_proxy(cfg: ProxyConfig) -> anyhow::Result<ProxyHandle> {
     let (port, shared, task) = proxy::start(cfg).await?;
     Ok(ProxyHandle { port, shared, task })
+}
+
+/// Прочитать манифест ассетов хоста (если есть) — нужно для определения `host_id` / `world_id`.
+pub async fn probe_manifest(upstream: &str) -> anyhow::Result<Option<manifest::AssetManifest>> {
+    let up = proxy::parse_upstream(upstream)?;
+    let client = proxy::make_client();
+    proxy::fetch_manifest(&client, &up).await.map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// Настройки предзагрузки.

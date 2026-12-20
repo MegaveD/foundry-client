@@ -344,6 +344,8 @@ async fn optimized_opus_served_and_fallback_on_404() {
     up.set_raw_manifest(AssetManifest {
         version: 1,
         generated_ms: 0,
+        host_id: None,
+        world_id: None,
         entries: vec![
             AssetEntry {
                 path: "music/boss.mp3".into(),

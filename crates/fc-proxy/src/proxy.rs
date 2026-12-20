@@ -245,9 +245,10 @@ pub async fn start(cfg: crate::ProxyConfig) -> anyhow::Result<(u16, Arc<Shared>,
         .await
         .map_err(|e| anyhow::anyhow!("не удалось занять порт {}: {e}", cfg.listen_port))?;
     let port = listener.local_addr()?.port();
+    let local_host = cfg.local_host.as_deref().filter(|h| !h.trim().is_empty()).unwrap_or("127.0.0.1");
     let sh = Arc::new(Shared {
         up,
-        local_origin: format!("http://127.0.0.1:{port}"),
+        local_origin: format!("http://{local_host}:{port}"),
         cache_dir: cfg.cache_dir.clone(),
         revalidate_ms: cfg.revalidate_after_secs.saturating_mul(1000),
         client: make_client(),

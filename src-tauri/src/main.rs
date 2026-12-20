@@ -79,11 +79,15 @@ fn main() {
                                 });
                             });
                     } else {
+                        master::stop_tunnel_sync(&app);
                         state.exiting.store(true, Ordering::SeqCst);
                     }
                 }
                 // Главное окно закрыто — закрываем всё приложение (и окно игры).
-                WindowEvent::Destroyed => window.app_handle().exit(0),
+                WindowEvent::Destroyed => {
+                    master::stop_tunnel_sync(window.app_handle());
+                    window.app_handle().exit(0);
+                }
                 _ => {}
             },
             player::GAME_LABEL => {
@@ -111,6 +115,7 @@ fn main() {
             player::clear_cache,
             // мастер
             master::save_master_settings,
+            master::detect_master_paths,
             master::check_node,
             master::list_worlds,
             master::foundry_status,
@@ -124,6 +129,10 @@ fn main() {
             master::start_media_compress,
             master::cancel_media_compress,
             master::clear_media_optimized,
+            master::backup_world_now,
+            master::start_tunnel,
+            master::stop_tunnel,
+            master::tunnel_status,
             master::local_addresses,
             // автообновление
             updater::app_version,

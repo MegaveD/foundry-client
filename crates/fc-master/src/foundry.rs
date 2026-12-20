@@ -74,6 +74,42 @@ process.stdin.on("error", quit);
 await import(pathToFileURL(mainJs).href);
 "#;
 
+/// Автоматически найденные пути Foundry на этом ПК.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DetectedPaths {
+    pub install_dir: Option<String>,
+    pub data_path: Option<String>,
+}
+
+/// Попробовать найти стандартную установку Foundry VTT и папку данных на Windows.
+pub fn detect_foundry_paths() -> DetectedPaths {
+    let mut install_candidates = Vec::new();
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        install_candidates.push(PathBuf::from(&pf).join("Foundry Virtual Tabletop"));
+    }
+    if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
+        install_candidates.push(PathBuf::from(&pf86).join("Foundry Virtual Tabletop"));
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        install_candidates.push(PathBuf::from(&local).join("Programs").join("Foundry Virtual Tabletop"));
+    }
+    let install_dir = install_candidates
+        .into_iter()
+        .find(|p| resolve_main_js(p).is_ok())
+        .map(|p| p.to_string_lossy().to_string());
+
+    let mut data_candidates = Vec::new();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        data_candidates.push(PathBuf::from(&local).join("FoundryVTT"));
+    }
+    let data_path = data_candidates
+        .into_iter()
+        .find(|p| p.join("Data").is_dir())
+        .map(|p| p.to_string_lossy().to_string());
+
+    DetectedPaths { install_dir, data_path }
+}
+
 /// Найти `main.js` по папке установки. Ошибка с понятным русским текстом.
 ///
 /// Принимает: папку установки (с `Foundry Virtual Tabletop.exe`), папку

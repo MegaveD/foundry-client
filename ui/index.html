@@ -46,7 +46,7 @@
                   <div class="sub"><span id="srv-link"></span> <span id="srv-radmin" class="tag hidden">Radmin VPN</span></div>
                 </div>
                 <div class="actions">
-                  <button id="btn-edit-server" class="btn small">Изменить</button>
+                  <button id="btn-edit-server" class="btn small">Изменить / ссылка</button>
                   <button id="btn-remove-server" class="btn small danger">Удалить</button>
                 </div>
               </div>
@@ -114,7 +114,10 @@
     <section id="tab-master" class="tabpage">
       <div class="grid2">
         <div class="card">
-          <h3>Пути</h3>
+          <div class="card-head">
+            <h3>Пути</h3>
+            <button id="btn-detect-paths" class="btn small" type="button" title="Найти стандартную установку Foundry на ПК">Автопоиск</button>
+          </div>
           <label class="field">Папка Foundry
             <div class="pick"><input id="m-install" type="text" placeholder="например C:\Program Files\Foundry Virtual Tabletop"><button class="btn small" data-browse="m-install">Обзор…</button></div>
           </label>
@@ -140,10 +143,13 @@
           <label class="field">Мир
             <div class="pick">
               <select id="m-world"><option value="">без автозапуска</option></select>
-              <button id="btn-worlds" class="btn small">Обновить</button>
+              <button id="btn-worlds" class="btn small" type="button">Обновить</button>
+              <button id="btn-backup" class="btn small" type="button" title="Сохранить ZIP-архив выбранного мира в папку Backups">Бэкап мира</button>
             </div>
           </label>
           <label class="check"><input id="m-share" type="checkbox" checked> Раздавать игрокам манифест ассетов (для «Скачать заранее»)</label>
+          <label class="check"><input id="m-active-only" type="checkbox" checked> В манифест только активный мир и его систему (меньше качать)</label>
+          <label class="check"><input id="m-auto-backup" type="checkbox"> Авто-бэкап выбранного мира перед запуском сервера</label>
           <div class="row">
             <button id="btn-start" class="btn primary big">Запустить</button>
             <button id="btn-stop" class="btn big" disabled>Остановить</button>
@@ -155,15 +161,35 @@
 
         <div class="card">
           <h3>Ссылка для игроков</h3>
-          <label class="field">Своя ссылка <span class="muted">(Tuna, белый IP)</span>
+          <label class="field">Своя ссылка <span class="muted">(Tuna, Cloudflare, белый IP)</span>
             <div class="pick">
               <input id="m-public-url" type="text" placeholder="например https://имя.a.tuna.free/join или 1.2.3.4:30000">
               <button id="btn-public-copy" class="btn small" type="button" disabled>Копировать</button>
             </div>
           </label>
           <p id="m-public-check" class="small-text muted hidden"></p>
+          <div class="tunnel-box">
+            <div class="row">
+              <label class="inline">Туннель
+                <select id="m-tunnel-kind">
+                  <option value="tuna">Tuna</option>
+                  <option value="cloudflared">Cloudflare (cloudflared)</option>
+                </select>
+              </label>
+              <button id="btn-tunnel-start" class="btn small primary" type="button">Запустить туннель</button>
+              <button id="btn-tunnel-stop" class="btn small hidden" type="button">Остановить</button>
+              <span id="tunnel-status" class="status small-text">Остановлен</span>
+            </div>
+            <label class="field">Путь к tuna.exe / cloudflared.exe <span class="muted">(пусто — из PATH)</span>
+              <div class="pick">
+                <input id="m-tunnel-path" type="text" placeholder="пусто — из PATH">
+                <button class="btn small" type="button" data-browse="m-tunnel-path">Обзор…</button>
+              </div>
+            </label>
+            <label class="check small-text"><input id="m-auto-tunnel" type="checkbox"> Запускать туннель автоматически вместе с сервером</label>
+          </div>
           <ul id="addr-list" class="addr-list"></ul>
-          <p class="muted small-text">Адрес 26.x.x.x — Radmin VPN. Для Tuna или белого IP вставьте ссылку выше — она сохранится и проверится автоматически (для белого IP порт должен быть открыт на роутере).</p>
+          <p class="muted small-text">Адрес 26.x.x.x — Radmin VPN. Ссылка туннеля подставляется выше автоматически.</p>
           <button id="btn-addr-refresh" class="btn small">Обновить адреса</button>
         </div>
 
@@ -179,11 +205,15 @@
 
       <div class="card">
         <div class="card-head">
-          <h3>Оптимизация аудио <span class="muted small-text">(mp3/wav → ogg/opus)</span></h3>
+          <h3>Оптимизация медиа <span class="muted small-text">(mp3/wav → ogg/opus, png/jpg → webp)</span></h3>
           <span id="media-stats" class="muted small-text">—</span>
         </div>
-        <p class="muted small-text">Сжимает тяжёлые mp3 и wav (от 200 КБ) в компактный ogg/opus в 3–4 раза меньше. Оригиналы не изменяются: игроки с Foundry Client автоматически получают сжатые файлы в «Скачать заранее» и через прокси, а обычные браузеры — оригиналы.</p>
-        <div class="media-grid">
+        <p class="muted small-text">Сжимает тяжёлые аудио (от 200 КБ) в ogg/opus и картинки/карты (от 250 КБ) в webp в 3–5 раз меньше. Оригиналы не изменяются: игроки с Foundry Client автоматически получают сжатые файлы в «Скачать заранее» и через прокси, а обычные браузеры — оригиналы.</p>
+        <div class="row">
+          <label class="check"><input id="m-comp-audio" type="checkbox" checked> Аудио (mp3/wav → ogg/opus)</label>
+          <label class="check"><input id="m-comp-images" type="checkbox" checked> Картинки (png/jpg → webp)</label>
+        </div>
+        <div class="media-grid3">
           <label class="field">ffmpeg.exe <span class="muted">(необязательно; пусто — из PATH)</span>
             <div class="pick">
               <input id="m-ffmpeg" type="text" placeholder="пусто — ffmpeg из PATH">
@@ -193,15 +223,22 @@
           </label>
           <label class="field">Качество Opus
             <select id="m-bitrate">
-              <option value="64">64 кбит/с — минимальный размер</option>
+              <option value="64">64 кбит/с — компактно</option>
               <option value="96" selected>96 кбит/с — оптимально</option>
-              <option value="128">128 кбит/с — высокое качество</option>
+              <option value="128">128 кбит/с — высокое</option>
+            </select>
+          </label>
+          <label class="field">Качество WebP
+            <select id="m-webp-q">
+              <option value="75">75 — компактно</option>
+              <option value="82" selected>82 — оптимально</option>
+              <option value="90">90 — высокое</option>
             </select>
           </label>
         </div>
         <p id="ffmpeg-status" class="small-text muted hidden"></p>
         <div class="row">
-          <button id="btn-media-compress" class="btn primary" type="button">Сжать аудио</button>
+          <button id="btn-media-compress" class="btn primary" type="button">Сжать медиа</button>
           <button id="btn-media-cancel" class="btn hidden" type="button">Отмена</button>
           <button id="btn-media-clear" class="btn small danger" type="button">Удалить сжатые копии</button>
         </div>

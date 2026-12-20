@@ -113,7 +113,7 @@ impl Fake {
                 None => AssetEntry { path: p.trim_start_matches('/').into(), size: 10, mtime_ms: 1, ..Default::default() },
             })
             .collect();
-        self.set_raw_manifest(AssetManifest { version: 1, generated_ms: 0, entries });
+        self.set_raw_manifest(AssetManifest { version: 1, generated_ms: 0, entries, ..Default::default() });
     }
 
     /// Задать произвольный манифест целиком.
